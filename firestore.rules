@@ -1,0 +1,171 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function activeTeamDevice() {
+      return signedIn()
+        && request.auth.token.teamRole is string
+        && request.auth.token.teamDevice is string
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)/devices/$(request.auth.token.teamDevice)).data.active == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == request.auth.token.teamRole;
+    }
+
+    function isTeamMember() {
+      return activeTeamDevice()
+        && request.auth.token.teamRole in ['owner', 'manager', 'staff'];
+    }
+
+    function canManage() {
+      return isTeamMember()
+        && request.auth.token.teamRole in ['owner', 'manager'];
+    }
+
+    function ownsLeadAfter(leadId) {
+      return signedIn()
+        && getAfter(/databases/$(database)/documents/leads/$(leadId)).data.ownerUid == request.auth.uid;
+    }
+
+    match /veiculos/{veiculoId} {
+      allow get, list: if canManage() || (
+        resource.data.published == true
+        && resource.data.status == 'available'
+      );
+      allow create, update, delete: if canManage();
+
+      match /fotos/{fotoId} {
+        function veiculoPublicado() {
+          let veiculo = get(/databases/$(database)/documents/veiculos/$(veiculoId)).data;
+          return veiculo.published == true && veiculo.status == 'available';
+        }
+
+        function fotoValida() {
+          return request.resource.data.keys().hasOnly([
+            'data', 'ordem', 'capa', 'criadoEm'
+          ])
+          && request.resource.data.data is string
+          && request.resource.data.data.size() < 950000
+          && request.resource.data.ordem is int
+          && request.resource.data.ordem >= 0
+          && request.resource.data.capa is bool
+          && request.resource.data.criadoEm is timestamp;
+        }
+
+        allow get, list: if canManage() || veiculoPublicado();
+        allow create, update: if canManage() && fotoValida();
+        allow delete: if canManage();
+      }
+    }
+
+    match /leads/{leadId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'name', 'phone', 'ownerUid', 'source', 'score', 'status',
+          'lastMessage', 'lastMessageAt', 'createdAt'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 8
+        && request.resource.data.phone.size() <= 24
+        && request.resource.data.source == 'website'
+        && request.resource.data.score == 'cold'
+        && request.resource.data.status == 'new'
+        && request.resource.data.lastMessage == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lastMessageAt == request.time;
+      allow get, list: if isTeamMember();
+      allow update: if canManage() || (
+        isTeamMember()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastMessage', 'lastMessageAt'])
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 2000
+        && request.resource.data.lastMessageAt == request.time
+      ) || (
+        signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastMessage', 'lastMessageAt'])
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 2000
+        && request.resource.data.lastMessageAt == request.time
+      );
+      allow delete: if canManage();
+    }
+
+    match /chats/{chatId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'leadId', 'ownerUid', 'status', 'createdAt', 'lastMessageAt'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.leadId is string
+        && ownsLeadAfter(request.resource.data.leadId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lastMessageAt == request.time;
+      allow get, list: if isTeamMember()
+        || (signedIn() && resource.data.ownerUid == request.auth.uid);
+      allow update: if canManage() || (
+        isTeamMember()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt'])
+        && request.resource.data.lastMessageAt == request.time
+      ) || (
+        signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt'])
+        && request.resource.data.lastMessageAt == request.time
+      );
+      allow delete: if canManage();
+
+      match /messages/{messageId} {
+        function ownsChat() {
+          return signedIn()
+            && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerUid == request.auth.uid;
+        }
+
+        allow get, list: if isTeamMember() || ownsChat();
+        allow create: if (isTeamMember()
+          && request.resource.data.keys().hasOnly([
+            'text', 'senderId', 'senderRole', 'createdAt'
+          ])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderRole == 'staff'
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time) || (
+          ownsChat()
+          && request.resource.data.keys().hasOnly([
+            'text', 'senderId', 'senderRole', 'createdAt'
+          ])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderRole == 'customer'
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time
+        );
+        allow update, delete: if canManage();
+      }
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update, delete: if false;
+
+      match /devices/{deviceId} {
+        allow get: if signedIn()
+          && request.auth.uid == userId
+          && request.auth.token.teamDevice == deviceId;
+        allow list, create, update, delete: if false;
+      }
+    }
+  }
+}

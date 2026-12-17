@@ -1,0 +1,692 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore'
+import { signOut } from 'firebase/auth'
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  CarFront,
+  Check,
+  ImagePlus,
+  LogOut,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Search,
+  Send,
+  Star,
+  Trash2,
+  UsersRound,
+  X,
+} from 'lucide-react'
+import { auth, db } from '../firebase'
+import {
+  adicionarFoto,
+  definirCapa,
+  excluirFoto,
+  excluirTodasFotos,
+  listarFotos,
+  reordenarFotos,
+} from '../lib/fotos'
+import type { Chat, ChatMessage, Lead, TeamRole, Vehicle, VehicleCategory, VehicleStatus } from '../types'
+import { ErrorMessage, LoadingState } from './StatusMessage'
+
+type AdminTab = 'vehicles' | 'leads' | 'chats'
+type VehicleForm = {
+  make: string
+  model: string
+  version: string
+  year: string
+  category: VehicleCategory
+  price: string
+  mileage: string
+  fuel: string
+  transmission: string
+  color: string
+  features: string
+  description: string
+  status: VehicleStatus
+  published: boolean
+  featured: boolean
+}
+type EditorPhoto = {
+  key: string
+  photoId?: string
+  file?: File
+  preview: string
+  cover: boolean
+}
+type VehicleEditor = { id?: string; form: VehicleForm; photos: EditorPhoto[] }
+
+const initialVehicleForm = (): VehicleForm => ({
+  make: '',
+  model: '',
+  version: '',
+  year: '',
+  category: 'Sedan',
+  price: '',
+  mileage: '0',
+  fuel: '',
+  transmission: '',
+  color: '',
+  features: '',
+  description: '',
+  status: 'available',
+  published: true,
+  featured: false,
+})
+
+const categoryOptions: VehicleCategory[] = ['SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
+const vehicleStatusLabel: Record<VehicleStatus, string> = {
+  available: 'Disponível',
+  reserved: 'Reservado',
+  sold: 'Vendido',
+}
+const leadStatusLabel: Record<Lead['status'], string> = {
+  new: 'Novo',
+  in_progress: 'Em atendimento',
+  converted: 'Convertido',
+  lost: 'Perdido',
+}
+const leadScoreLabel: Record<Lead['score'], string> = {
+  hot: 'Quente',
+  warm: 'Morno',
+  cold: 'Frio',
+}
+
+function priceLabel(price: number | null) {
+  return price === null
+    ? 'Preço sob consulta'
+    : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(price)
+}
+
+function vehicleTitle(vehicle: Vehicle) {
+  return [vehicle.make, vehicle.model, vehicle.version].filter(Boolean).join(' ')
+}
+
+function dateLabel(value?: { toDate?: () => Date }) {
+  const date = value?.toDate?.()
+  return date ? date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'Agora'
+}
+
+export default function AdminPage({ onNavigate, role }: { onNavigate: (path: string) => void; role: TeamRole }) {
+  const canManage = role === 'owner' || role === 'manager'
+  const [tab, setTab] = useState<AdminTab>(canManage ? 'vehicles' : 'chats')
+  const [vehicles, setVehicles] = useState<Vehicle[]>([])
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [chats, setChats] = useState<Chat[]>([])
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [loadedMessagesChatId, setLoadedMessagesChatId] = useState('')
+  const [selectedChatId, setSelectedChatId] = useState('')
+  const [editor, setEditor] = useState<VehicleEditor | null>(null)
+  const [search, setSearch] = useState('')
+  const [draftMessage, setDraftMessage] = useState('')
+  const [loading, setLoading] = useState(canManage)
+  const [saving, setSaving] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const previewUrls = useRef(new Set<string>())
+  const photoSequence = useRef(0)
+
+  useEffect(() => () => {
+    previewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    previewUrls.current.clear()
+  }, [])
+
+  useEffect(() => {
+    if (!db) return
+    const unsubscribeVehicles = canManage
+      ? onSnapshot(collection(db, 'veiculos'), (snapshot) => {
+        setVehicles(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Vehicle)))
+        setLoading(false)
+      }, (reason: Error) => {
+        setError(`Não foi possível carregar o estoque: ${reason.message}`)
+        setLoading(false)
+      })
+      : () => {}
+    const unsubscribeLeads = onSnapshot(query(collection(db, 'leads'), orderBy('lastMessageAt', 'desc')), (snapshot) => {
+      setLeads(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Lead)))
+    }, (reason: Error) => setError(`Não foi possível carregar os leads: ${reason.message}`))
+    const unsubscribeChats = onSnapshot(query(collection(db, 'chats'), orderBy('lastMessageAt', 'desc')), (snapshot) => {
+      const nextChats = snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Chat))
+      setChats(nextChats)
+      setSelectedChatId((current) => current || nextChats[0]?.id || '')
+    }, (reason: Error) => setError(`Não foi possível carregar as conversas: ${reason.message}`))
+    return () => {
+      unsubscribeVehicles()
+      unsubscribeLeads()
+      unsubscribeChats()
+    }
+  }, [canManage])
+
+  useEffect(() => {
+    if (!db || !selectedChatId) return
+    return onSnapshot(
+      query(collection(db, 'chats', selectedChatId, 'messages'), orderBy('createdAt', 'asc')),
+      (snapshot) => {
+        setMessages(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as ChatMessage)))
+        setLoadedMessagesChatId(selectedChatId)
+      },
+      (reason: Error) => setError(`Não foi possível carregar as mensagens: ${reason.message}`),
+    )
+  }, [selectedChatId])
+
+  const filteredVehicles = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase('pt-BR')
+    return vehicles
+      .filter((vehicle) => !term || `${vehicle.make} ${vehicle.model} ${vehicle.version} ${vehicle.year}`.toLocaleLowerCase('pt-BR').includes(term))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
+  }, [search, vehicles])
+  const selectedChat = chats.find((chat) => chat.id === selectedChatId)
+  const selectedLead = leads.find((lead) => lead.id === selectedChat?.leadId)
+  const visibleMessages = loadedMessagesChatId === selectedChatId ? messages : []
+
+  function releasePreview(url: string) {
+    URL.revokeObjectURL(url)
+    previewUrls.current.delete(url)
+  }
+
+  async function openEditor(vehicle?: Vehicle) {
+    setError('')
+    setNotice('')
+    if (!vehicle) {
+      setEditor({ form: initialVehicleForm(), photos: [] })
+      return
+    }
+    try {
+      const photos = await listarFotos(vehicle.id)
+      setEditor({
+        id: vehicle.id,
+        form: {
+          make: vehicle.make ?? '',
+          model: vehicle.model ?? '',
+          version: vehicle.version ?? '',
+          year: vehicle.year ?? '',
+          category: vehicle.category ?? 'Sedan',
+          price: vehicle.price === null || vehicle.price === undefined ? '' : String(vehicle.price),
+          mileage: String(vehicle.mileage ?? 0),
+          fuel: vehicle.fuel ?? '',
+          transmission: vehicle.transmission ?? '',
+          color: vehicle.color ?? '',
+          features: (vehicle.features ?? []).join(', '),
+          description: vehicle.description ?? '',
+          status: vehicle.status ?? 'available',
+          published: vehicle.published ?? true,
+          featured: vehicle.featured ?? false,
+        },
+        photos: photos.map((photo) => ({
+          key: photo.id,
+          photoId: photo.id,
+          preview: photo.data,
+          cover: photo.capa,
+        })),
+      })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível abrir as fotos deste veículo.')
+    }
+  }
+
+  function closeEditor() {
+    editor?.photos.forEach((photo) => {
+      if (photo.file) releasePreview(photo.preview)
+    })
+    setEditor(null)
+  }
+
+  function selectPhotos(files: FileList | null) {
+    if (!editor || !files?.length) return
+    const selected = Array.from(files)
+    if (editor.photos.length + selected.length > 12) {
+      setError('Cada veículo pode ter no máximo 12 fotos.')
+      return
+    }
+    if (selected.some((file) => !file.type.startsWith('image/'))) {
+      setError('Selecione somente arquivos de imagem.')
+      return
+    }
+    setError('')
+    const additions = selected.map((file) => {
+      const preview = URL.createObjectURL(file)
+      previewUrls.current.add(preview)
+      photoSequence.current += 1
+      return { key: `pending-${photoSequence.current}`, file, preview, cover: false }
+    })
+    setEditor((current) => current ? {
+      ...current,
+      photos: [
+        ...current.photos,
+        ...additions.map((photo, index) => ({
+          ...photo,
+          cover: current.photos.length === 0 && index === 0,
+        })),
+      ],
+    } : current)
+  }
+
+  function movePhoto(index: number, direction: -1 | 1) {
+    if (!editor) return
+    const nextIndex = index + direction
+    if (nextIndex < 0 || nextIndex >= editor.photos.length) return
+    const photos = [...editor.photos]
+    ;[photos[index], photos[nextIndex]] = [photos[nextIndex], photos[index]]
+    setEditor({ ...editor, photos })
+  }
+
+  async function removePhoto(photo: EditorPhoto) {
+    if (!editor) return
+    if (photo.photoId) {
+      if (!editor.id) {
+        setError('Salve o veículo antes de alterar as fotos existentes.')
+        return
+      }
+      const vehicleId = editor.id
+      if (!window.confirm('Excluir esta foto do veículo?')) return
+      setSaving(true)
+      setError('')
+      try {
+        await excluirFoto(vehicleId, photo.photoId)
+        const remaining = await listarFotos(vehicleId)
+        setEditor((current) => {
+          if (!current) return current
+          const preservedCoverKey = current.photos.find((item) => item.cover && item.key !== photo.key)?.key
+          const remainingById = new Map(remaining.map((item) => [item.id, item]))
+          return {
+            ...current,
+            photos: current.photos
+              .filter((item) => !item.photoId || remainingById.has(item.photoId))
+              .map((item) => {
+                if (!item.photoId) return { ...item, cover: preservedCoverKey ? item.key === preservedCoverKey : item.cover }
+                const persisted = remainingById.get(item.photoId)
+                return {
+                  ...item,
+                  preview: persisted?.data ?? item.preview,
+                  cover: preservedCoverKey ? item.key === preservedCoverKey : Boolean(persisted?.capa),
+                }
+              }),
+          }
+        })
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Não foi possível excluir a foto.')
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
+    releasePreview(photo.preview)
+    setEditor({
+      ...editor,
+      photos: editor.photos
+        .filter((item) => item.key !== photo.key)
+        .map((item, index) => ({ ...item, cover: photo.cover && index === 0 ? true : item.cover })),
+    })
+  }
+
+  function chooseCover(key: string) {
+    if (!editor) return
+    setEditor({ ...editor, photos: editor.photos.map((photo) => ({ ...photo, cover: photo.key === key })) })
+  }
+
+  async function saveVehicle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!db || !editor) return
+    const mileage = Number(editor.form.mileage)
+    const price = editor.form.price.trim() ? Number(editor.form.price) : null
+    if (!Number.isFinite(mileage) || mileage < 0 || (price !== null && (!Number.isFinite(price) || price < 0))) {
+      setError('Informe valores válidos para quilometragem e preço.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const values = {
+        make: editor.form.make.trim(),
+        model: editor.form.model.trim(),
+        version: editor.form.version.trim(),
+        year: editor.form.year.trim(),
+        category: editor.form.category,
+        price,
+        mileage,
+        fuel: editor.form.fuel.trim(),
+        transmission: editor.form.transmission.trim(),
+        color: editor.form.color.trim(),
+        features: editor.form.features.split(',').map((feature) => feature.trim()).filter(Boolean),
+        description: editor.form.description.trim(),
+        status: editor.form.status,
+        published: editor.form.published,
+        featured: editor.form.featured,
+        updatedAt: serverTimestamp(),
+      }
+      let vehicleId = editor.id
+      if (vehicleId) {
+        await updateDoc(doc(db, 'veiculos', vehicleId), values)
+      } else {
+        const created = await addDoc(collection(db, 'veiculos'), {
+          ...values,
+          imageUrls: [],
+          capaThumb: '',
+          fotosCount: 0,
+          createdAt: serverTimestamp(),
+        })
+        vehicleId = created.id
+        setEditor((current) => current ? { ...current, id: created.id } : current)
+      }
+
+      const uploadedIds = new Map<string, string>()
+      for (const photo of editor.photos) {
+        if (photo.file) {
+          uploadedIds.set(photo.key, await adicionarFoto(vehicleId, photo.file))
+        }
+      }
+      const orderedIds = editor.photos
+        .map((photo) => photo.photoId ?? uploadedIds.get(photo.key))
+        .filter((id): id is string => Boolean(id))
+      if (orderedIds.length) {
+        await reordenarFotos(vehicleId, orderedIds)
+        const cover = editor.photos.find((photo) => photo.cover)
+        const coverId = cover?.photoId ?? (cover ? uploadedIds.get(cover.key) : undefined)
+        if (coverId) await definirCapa(vehicleId, coverId)
+      }
+
+      editor.photos.forEach((photo) => {
+        if (photo.file) releasePreview(photo.preview)
+      })
+      setEditor(null)
+      setNotice('Veículo salvo com sucesso.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível salvar o veículo.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function deleteVehicle(vehicle: Vehicle) {
+    if (!db || !window.confirm(`Excluir ${vehicleTitle(vehicle)} e todas as fotos?`)) return
+    setError('')
+    setNotice('')
+    try {
+      await excluirTodasFotos(vehicle.id)
+      await deleteDoc(doc(db, 'veiculos', vehicle.id))
+      setNotice('Veículo e fotos excluídos.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível excluir o veículo.')
+    }
+  }
+
+  async function updateVehicle(vehicle: Vehicle, values: Partial<Pick<Vehicle, 'published' | 'featured' | 'status'>>) {
+    if (!db) return
+    setError('')
+    try {
+      await updateDoc(doc(db, 'veiculos', vehicle.id), { ...values, updatedAt: serverTimestamp() })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar o veículo.')
+    }
+  }
+
+  async function updateLead(lead: Lead, values: Partial<Pick<Lead, 'status' | 'score'>>) {
+    if (!db) return
+    setError('')
+    try {
+      await updateDoc(doc(db, 'leads', lead.id), values)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar o lead.')
+    }
+  }
+
+  async function updateChatStatus(chat: Chat) {
+    if (!db) return
+    const status = chat.status === 'open' ? 'closed' : 'open'
+    setError('')
+    try {
+      await updateDoc(doc(db, 'chats', chat.id), { status })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar a conversa.')
+    }
+  }
+
+  async function sendStaffMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!db || !auth?.currentUser || !selectedChat || !selectedLead || !draftMessage.trim()) return
+    const text = draftMessage.trim()
+    if (text.length > 2000) {
+      setError('A mensagem deve ter no máximo 2.000 caracteres.')
+      return
+    }
+    setSending(true)
+    setError('')
+    try {
+      const now = serverTimestamp()
+      const batch = writeBatch(db)
+      const messageRef = doc(collection(db, 'chats', selectedChat.id, 'messages'))
+      batch.set(messageRef, {
+        text,
+        senderId: auth.currentUser.uid,
+        senderRole: 'staff',
+        createdAt: now,
+      })
+      batch.update(doc(db, 'chats', selectedChat.id), { lastMessageAt: now })
+      batch.update(doc(db, 'leads', selectedLead.id), { lastMessage: text, lastMessageAt: now })
+      await batch.commit()
+      setDraftMessage('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível enviar a resposta.')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function logout() {
+    if (!auth) return
+    try {
+      await signOut(auth)
+      onNavigate('/')
+    } catch (reason) {
+      setError(reason instanceof Error ? `Não foi possível encerrar a sessão: ${reason.message}` : 'Não foi possível encerrar a sessão.')
+    }
+  }
+
+  return (
+    <main className="admin-page">
+      <header className="admin-header">
+        <div className="admin-header-inner">
+          <button className="leads-back" type="button" onClick={() => onNavigate('/')} aria-label="Voltar ao estoque"><ArrowLeft size={19} /></button>
+          <div className="admin-brand">
+            <img src="/assets/sedan-logo.gif" alt="Sedan Automóveis" />
+            <span className="section-kicker">PAINEL ADMINISTRATIVO</span>
+          </div>
+          <button className="logout-button" type="button" onClick={() => void logout()}><LogOut size={17} /><span>Sair</span></button>
+        </div>
+      </header>
+
+      <section className="admin-content">
+        <div className="admin-heading">
+          <div><span className="section-kicker">GESTÃO DA CONCESSIONÁRIA</span><h1>Tudo sob <span>controle.</span></h1><p>Gerencie o estoque, os contatos e os atendimentos em um só lugar.</p></div>
+          {canManage && tab === 'vehicles' && <button className="primary-button" type="button" onClick={() => void openEditor()}><Plus size={17} /> Novo veículo</button>}
+        </div>
+
+        <div className="admin-stats">
+          {canManage && <div><CarFront size={19} /><strong>{vehicles.length}</strong><span>veículos cadastrados</span></div>}
+          {canManage && <div><UsersRound size={19} /><strong>{leads.filter((lead) => lead.status === 'new').length}</strong><span>leads novos</span></div>}
+          <div><MessageCircle size={19} /><strong>{chats.filter((chat) => chat.status === 'open').length}</strong><span>conversas abertas</span></div>
+        </div>
+
+        <nav className="admin-tabs" aria-label="Seções do painel">
+          {canManage && <button type="button" className={tab === 'vehicles' ? 'selected' : ''} onClick={() => setTab('vehicles')}><CarFront size={17} /> Veículos <span>{vehicles.length}</span></button>}
+          {canManage && <button type="button" className={tab === 'leads' ? 'selected' : ''} onClick={() => setTab('leads')}><UsersRound size={17} /> Leads <span>{leads.length}</span></button>}
+          <button type="button" className={tab === 'chats' ? 'selected' : ''} onClick={() => setTab('chats')}><MessageCircle size={17} /> Conversas <span>{chats.length}</span></button>
+        </nav>
+
+        {error && <ErrorMessage message={error} />}
+        {notice && <div className="success-message" role="status">{notice}</div>}
+
+        {canManage && tab === 'vehicles' && (
+          <section className="admin-section">
+            <div className="admin-section-heading">
+              <div><h2>Estoque de veículos</h2><p>Cadastre, edite e controle o que aparece na vitrine.</p></div>
+              <label className="leads-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar veículo" aria-label="Buscar veículo" /></label>
+            </div>
+            {loading ? <LoadingState label="Carregando estoque..." /> : filteredVehicles.length ? (
+              <div className="admin-vehicle-list">
+                {filteredVehicles.map((vehicle) => (
+                  <article className="admin-vehicle-card" key={vehicle.id}>
+                    <div className="admin-vehicle-thumb">{vehicle.capaThumb ? <img src={vehicle.capaThumb} alt="" /> : <CarFront size={24} />}</div>
+                    <div className="admin-vehicle-main">
+                      <div className="admin-vehicle-title"><h3>{vehicleTitle(vehicle)}</h3><span className={`admin-status ${vehicle.status}`}>{vehicleStatusLabel[vehicle.status] ?? vehicle.status}</span></div>
+                      <p>{vehicle.year} · {(vehicle.mileage ?? 0).toLocaleString('pt-BR')} km · {priceLabel(vehicle.price ?? null)}</p>
+                      <div className="admin-vehicle-flags">
+                        <span className={vehicle.published ? 'flag published' : 'flag'}>{vehicle.published ? 'Publicado' : 'Oculto'}</span>
+                        {vehicle.featured && <span className="flag featured">Destaque na home</span>}
+                      </div>
+                    </div>
+                    <div className="admin-vehicle-actions">
+                      <button className="icon-button" type="button" onClick={() => void updateVehicle(vehicle, { published: !vehicle.published })} aria-label={vehicle.published ? 'Ocultar veículo' : 'Publicar veículo'} title={vehicle.published ? 'Ocultar' : 'Publicar'}>{vehicle.published ? <X size={17} /> : <Check size={17} />}</button>
+                      <button className={`icon-button ${vehicle.featured ? 'is-featured' : ''}`} type="button" onClick={() => void updateVehicle(vehicle, { featured: !vehicle.featured })} aria-label={vehicle.featured ? 'Remover destaque' : 'Destacar na home'} title="Destaque na home"><Star size={17} /></button>
+                      <button className="icon-button" type="button" onClick={() => void openEditor(vehicle)} aria-label="Editar veículo"><Pencil size={17} /></button>
+                      <button className="icon-button danger" type="button" onClick={() => void deleteVehicle(vehicle)} aria-label="Excluir veículo"><Trash2 size={17} /></button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : <div className="admin-empty"><CarFront size={28} /><h3>Nenhum veículo cadastrado</h3><p>Adicione o primeiro veículo para começar a montar sua vitrine.</p><button className="primary-button" type="button" onClick={() => void openEditor()}><Plus size={16} /> Cadastrar veículo</button></div>}
+          </section>
+        )}
+
+        {canManage && tab === 'leads' && (
+          <section className="admin-section">
+            <div className="admin-section-heading"><div><h2>Leads recebidos</h2><p>Acompanhe os contatos e atualize o andamento de cada oportunidade.</p></div><span className="summary-live"><span /> Atualização ao vivo</span></div>
+            {leads.length ? (
+              <div className="lead-list">
+                {leads.map((lead) => (
+                  <article className="lead-card admin-lead-card" key={lead.id}>
+                    <div className="lead-avatar">{lead.name.split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toLocaleUpperCase('pt-BR')}</div>
+                    <div className="lead-main">
+                      <div className="lead-title-row"><h2>{lead.name}</h2><time>{dateLabel(lead.lastMessageAt)}</time></div>
+                      <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{leadScoreLabel[lead.score] ?? 'Frio'}</span>{lead.interest && <span className="interest-tag">{lead.interest}</span>}</div>
+                      <p>{lead.lastMessage || `Novo contato pelo site · ${lead.phone}`}</p>
+                      <a className="admin-lead-contact" href={`tel:${lead.phone}`}>{lead.phone}</a>
+                    </div>
+                    <div className="admin-lead-controls">
+                      <label>Prioridade<select value={lead.score} onChange={(event) => void updateLead(lead, { score: event.target.value as Lead['score'] })}><option value="hot">Quente</option><option value="warm">Morno</option><option value="cold">Frio</option></select></label>
+                      <label>Etapa<select value={lead.status} onChange={(event) => void updateLead(lead, { status: event.target.value as Lead['status'] })}>{Object.entries(leadStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                    </div>
+                    <a className="lead-whatsapp" href={`https://wa.me/${lead.phone.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`Responder ${lead.name} no WhatsApp`}><MessageCircle size={19} /></a>
+                  </article>
+                ))}
+              </div>
+            ) : <div className="admin-empty"><UsersRound size={28} /><h3>Os novos leads aparecerão aqui</h3><p>Quando alguém iniciar um atendimento, os dados serão exibidos nesta lista.</p></div>}
+          </section>
+        )}
+
+        {tab === 'chats' && (
+          <section className="admin-section">
+            <div className="admin-section-heading"><div><h2>Conversas com clientes</h2><p>Leia o histórico, responda e encerre atendimentos.</p></div><span className="summary-live"><span /> Atualização ao vivo</span></div>
+            <div className="admin-chat-layout">
+              <div className="admin-chat-list">
+                {chats.map((chat) => {
+                  const lead = leads.find((item) => item.id === chat.leadId)
+                  return (
+                    <button className={`admin-chat-item ${selectedChatId === chat.id ? 'selected' : ''}`} key={chat.id} type="button" onClick={() => setSelectedChatId(chat.id)}>
+                      <span className="chat-list-avatar">{lead?.name.slice(0, 1).toLocaleUpperCase('pt-BR') ?? '?'}</span>
+                      <span className="chat-list-copy"><strong>{lead?.name ?? 'Contato'}</strong><small>{lead?.lastMessage || 'Conversa iniciada'}</small><small>{dateLabel(chat.lastMessageAt)}</small></span>
+                      <span className={`chat-state ${chat.status}`}>{chat.status === 'open' ? 'Aberta' : 'Encerrada'}</span>
+                    </button>
+                  )
+                })}
+                {!chats.length && <div className="admin-empty compact"><MessageCircle size={23} /><p>Nenhuma conversa iniciada.</p></div>}
+              </div>
+              {selectedChat ? (
+                <div className="admin-chat-thread">
+                  <header className="admin-chat-thread-header">
+                    <div><strong>{selectedLead?.name ?? 'Conversa'}</strong><span>{selectedLead?.phone ?? 'Contato não associado'}</span></div>
+                    {canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}
+                  </header>
+                  <div className="admin-message-list">
+                    {visibleMessages.length ? visibleMessages.map((message) => (
+                      <article className={`chat-bubble ${message.senderRole === 'staff' ? 'outgoing' : 'incoming'}`} key={message.id}>
+                        <p>{message.text}</p><time>{dateLabel(message.createdAt)}</time>
+                      </article>
+                    )) : <p className="admin-no-messages">Ainda não há mensagens nesta conversa.</p>}
+                  </div>
+                  <form className="admin-reply-form" onSubmit={(event) => void sendStaffMessage(event)}>
+                    <input value={draftMessage} maxLength={2000} onChange={(event) => setDraftMessage(event.target.value)} placeholder={selectedChat.status === 'open' ? 'Escreva uma resposta...' : 'Reabra a conversa para responder'} disabled={selectedChat.status !== 'open'} aria-label="Resposta para o cliente" />
+                    <button type="submit" disabled={sending || !draftMessage.trim() || selectedChat.status !== 'open'} aria-label="Enviar resposta"><Send size={17} /></button>
+                  </form>
+                </div>
+              ) : <div className="admin-chat-thread admin-empty"><MessageCircle size={28} /><p>Selecione uma conversa para ver as mensagens.</p></div>}
+            </div>
+          </section>
+        )}
+      </section>
+
+      {editor && (
+        <div className="admin-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeEditor() }}>
+          <section className="admin-editor" role="dialog" aria-modal="true" aria-labelledby="vehicle-editor-title">
+            <header className="admin-editor-header">
+              <div><span className="section-kicker">GESTÃO DO ESTOQUE</span><h2 id="vehicle-editor-title">{editor.id ? 'Editar veículo' : 'Cadastrar veículo'}</h2></div>
+              <button className="icon-button" type="button" onClick={closeEditor} disabled={saving} aria-label="Fechar formulário"><X size={19} /></button>
+            </header>
+            <form className="admin-editor-form" onSubmit={(event) => void saveVehicle(event)}>
+              {error && <ErrorMessage message={error} />}
+              <div className="admin-form-grid">
+                <label>Marca<input required value={editor.form.make} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, make: event.target.value } })} placeholder="Ex.: Toyota" /></label>
+                <label>Modelo<input required value={editor.form.model} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, model: event.target.value } })} placeholder="Ex.: Corolla" /></label>
+                <label>Versão<input value={editor.form.version} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, version: event.target.value } })} placeholder="Ex.: XEi 2.0" /></label>
+                <label>Ano<input required value={editor.form.year} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, year: event.target.value } })} placeholder="2022/2023" /></label>
+                <label>Categoria<select value={editor.form.category} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, category: event.target.value as VehicleCategory } })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label>
+                <label>Preço (R$)<input type="number" min="0" step="0.01" value={editor.form.price} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, price: event.target.value } })} placeholder="Deixe vazio para preço sob consulta" /></label>
+                <label>Quilometragem<input type="number" min="0" step="1" required value={editor.form.mileage} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, mileage: event.target.value } })} /></label>
+                <label>Câmbio<input required value={editor.form.transmission} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, transmission: event.target.value } })} placeholder="Automático" /></label>
+                <label>Combustível<input required value={editor.form.fuel} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, fuel: event.target.value } })} placeholder="Flex" /></label>
+                <label>Cor<input value={editor.form.color} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, color: event.target.value } })} placeholder="Prata" /></label>
+                <label>Opcionais<input value={editor.form.features} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, features: event.target.value } })} placeholder="Ar-condicionado, câmera de ré..." /><small>Separe os itens por vírgula.</small></label>
+                <label>Status<select value={editor.form.status} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, status: event.target.value as VehicleStatus } })}>{Object.entries(vehicleStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                <label className="admin-form-wide">Descrição<textarea rows={4} value={editor.form.description} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, description: event.target.value } })} placeholder="Conte os detalhes importantes deste veículo." /></label>
+              </div>
+
+              <div className="admin-toggle-row">
+                <label><input type="checkbox" checked={editor.form.published} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, published: event.target.checked } })} /> Publicar na vitrine</label>
+                <label><input type="checkbox" checked={editor.form.featured} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, featured: event.target.checked } })} /> Destacar na home</label>
+              </div>
+
+              <section className="admin-photo-section">
+                <div className="admin-photo-heading"><div><h3>Fotos do veículo</h3><p>{editor.photos.length} de 12 fotos · As imagens são comprimidas e armazenadas no Firestore.</p></div><label className="photo-add-button"><ImagePlus size={17} /> Adicionar fotos<input type="file" accept="image/*" multiple disabled={editor.photos.length >= 12 || saving} onChange={(event) => { selectPhotos(event.currentTarget.files); event.currentTarget.value = '' }} /></label></div>
+                {editor.photos.length ? (
+                  <div className="admin-photo-grid">
+                    {editor.photos.map((photo, index) => (
+                      <article className={`admin-photo-item ${photo.cover ? 'cover' : ''}`} key={photo.key}>
+                        <img src={photo.preview} alt={`Foto ${index + 1} do veículo`} />
+                        {photo.cover && <span className="photo-cover-badge"><Star size={12} /> Capa</span>}
+                        <div className="admin-photo-actions">
+                          <button type="button" onClick={() => movePhoto(index, -1)} disabled={index === 0 || saving} aria-label="Mover foto para cima"><ArrowUp size={15} /></button>
+                          <button type="button" onClick={() => movePhoto(index, 1)} disabled={index === editor.photos.length - 1 || saving} aria-label="Mover foto para baixo"><ArrowDown size={15} /></button>
+                          {!photo.cover && <button type="button" onClick={() => chooseCover(photo.key)} disabled={saving} aria-label="Definir como capa"><Star size={15} /></button>}
+                          <button type="button" onClick={() => void removePhoto(photo)} disabled={saving} aria-label="Excluir foto"><Trash2 size={15} /></button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : <div className="admin-photo-empty"><ImagePlus size={22} /><span>Adicione até 12 fotos para apresentar o veículo.</span></div>}
+              </section>
+              <footer className="admin-editor-footer">
+                <button className="secondary-button" type="button" onClick={closeEditor} disabled={saving}>Cancelar</button>
+                <button className="primary-button" type="submit" disabled={saving}>{saving ? 'Salvando...' : editor.id ? 'Salvar alterações' : 'Cadastrar veículo'}</button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      )}
+    </main>
+  )
+}
