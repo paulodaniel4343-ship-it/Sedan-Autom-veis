@@ -1,6 +1,7 @@
 const deviceIdStorageKey = 'sedan-team-device-v1'
 const deviceIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const apiBaseUrl = (import.meta.env.VITE_TEAM_API_URL as string | undefined)?.replace(/\/+$/, '') ?? ''
+const configuredApiBaseUrl = (import.meta.env.VITE_TEAM_API_URL as string | undefined)?.trim() ?? ''
+const apiBaseUrl = configuredApiBaseUrl.replace(/\/+$/, '')
 
 export function getTeamDeviceId() {
   try {
@@ -36,14 +37,26 @@ export async function requestTeamSession(
     throw new Error('Não foi possível acessar a validação da equipe no Vercel.', { cause: reason })
   }
 
+  const responseText = await response.text()
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || 'não informado'
   let payload: unknown
+  if (!responseText) {
+    throw new Error(
+      `O backend respondeu HTTP ${response.status} com tipo "${contentType}", mas não enviou conteúdo JSON.`,
+    )
+  }
   try {
-    payload = await response.json()
+    payload = JSON.parse(responseText)
   } catch (reason) {
-    throw new Error('A resposta do backend de validação está inválida. Verifique a implantação no Vercel.', { cause: reason })
+    throw new Error(
+      `O backend respondeu HTTP ${response.status} com tipo "${contentType}", mas o conteúdo não é JSON válido. Verifique a implantação no Vercel.`,
+      { cause: reason },
+    )
   }
   if (!payload || typeof payload !== 'object') {
-    throw new Error('A resposta do backend de validação está inválida.')
+    throw new Error(
+      `O backend respondeu HTTP ${response.status} com tipo "${contentType}", mas o conteúdo JSON não tem o formato esperado.`,
+    )
   }
   const result = payload as { customToken?: unknown; error?: unknown }
   if (!response.ok) {
