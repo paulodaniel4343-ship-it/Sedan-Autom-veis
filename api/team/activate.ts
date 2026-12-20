@@ -7,7 +7,7 @@ import {
   sendApiError,
   sendJson,
   verifiedIdentity,
-} from '../../server/teamAccess'
+} from '../../server/teamAccess.js'
 
 async function handler(request: Request) {
   let headers = new Headers()
