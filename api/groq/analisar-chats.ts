@@ -8,15 +8,18 @@ import {
   TeamAccessError,
   verifiedIdentity,
 } from '../../server/teamAccess.js'
-import { callGroq, groqConfig } from '../../server/groq.js'
+import { callGroq, errorDetails, groqConfig, logServerFailure } from '../../server/groq.js'
 
 async function handler(request: Request) {
   let headers = new Headers()
+  let etapa = 'inicio'
   try {
     headers = corsHeaders(request)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers })
     requirePost(request)
+    etapa = 'token'
     const identity = await verifiedIdentity(request)
+    etapa = 'mensagens'
     const profile = await adminDb().collection('users').doc(identity.uid).get()
     if (!['owner', 'manager', 'staff'].includes(String(profile.data()?.role))) {
       throw new TeamAccessError('Você não tem permissão para analisar chats.', 403)
@@ -50,7 +53,9 @@ async function handler(request: Request) {
     }
     if (!messages.length) throw new TeamAccessError('O chat não possui mensagens para analisar.', 400)
 
+    etapa = 'config_groq'
     const config = await groqConfig()
+    etapa = 'chamada_groq'
     const raw = await callGroq(config.functions.analisadorChats, [
       { role: 'system', content: `Mensagens recentes:\n${messages.map((item) => `${item.role}: ${item.content}`).join('\n')}` },
     ], process.env.GROQ_MODEL_ANALISADOR)
@@ -68,6 +73,7 @@ async function handler(request: Request) {
     const confidenceValue = Number(analysis.confidence)
     const confidence = Number.isFinite(confidenceValue) ? Math.max(0, Math.min(1, confidenceValue)) : 0
     const analysisData = { label, summary, alert, confidence, analyzedAt: FieldValue.serverTimestamp() }
+    etapa = 'gravar_analise'
     await adminDb().collection('chats').doc(chatId).set({
       aiAnalysis: analysisData,
       aiLabel: label,
@@ -77,8 +83,14 @@ async function handler(request: Request) {
     }, { merge: true })
     return sendJson(200, { ok: true, data: { label, summary, alert, confidence } }, headers)
   } catch (reason) {
+    logServerFailure(etapa, reason)
+    const diagnostic = errorDetails(reason)
     const status = reason instanceof TeamAccessError ? reason.statusCode : 500
-    return sendJson(status, { ok: false, error: status === 500 ? 'Não foi possível analisar o chat.' : reason instanceof Error ? reason.message : 'Solicitação inválida.' }, headers)
+    const message = status === 500 ? 'Não foi possível analisar o chat.' : reason instanceof Error ? reason.message : 'Solicitação inválida.'
+    const codigo = status === 500
+      ? (diagnostic.codigo !== 'erro_interno' ? diagnostic.codigo : etapa === 'mensagens' || etapa === 'gravar_analise' ? 'firestore_erro' : 'erro_interno')
+      : 'solicitacao_invalida'
+    return sendJson(status, { ok: false, error: message, etapa: diagnostic.etapa !== 'solicitacao' ? diagnostic.etapa : etapa, codigo }, headers)
   }
 }
 
