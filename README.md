@@ -40,7 +40,10 @@ Implante o frontend e as rotas do diretório `api/` no Vercel, ou hospede o fron
 - `TEAM_STAFF_ACTIVATION_CODE`: código de funcionário para a demonstração.
 - `TEAM_OWNER_EMAILS`: e-mails do dono, separados por vírgula. O código de proprietário/gerência concede papel `owner` apenas a esses endereços confirmados; os demais recebem `manager`.
 - `TEAM_ALLOWED_ORIGINS`: origens do frontend separadas por vírgula, necessárias se a API e o site estiverem em domínios diferentes (por exemplo, Firebase Hosting e Vercel). Não inclua caminhos.
+- `GROQ_API_KEY`: chave secreta da Groq usada somente pelas funções serverless. Não use prefixo `VITE_`.
 - `VITE_TEAM_API_URL`: origem pública da API quando ela estiver em outro domínio. Deixe vazia para frontend e API no mesmo domínio.
+
+As configurações padrão da Groq estão centralizadas em [groq/groq.json](./groq/groq.json). As funções serverless `api/groq/atendente.ts`, `api/groq/consultor.ts` e `api/groq/analisar-chats.ts` chamam o backend da Groq, consultam o estoque ou os chats no Firestore e não recebem nem persistem a chave da API no frontend.
 
 Para a demonstração, informe os códigos escolhidos somente nas variáveis do Vercel. Eles não estão no código-fonte. Como são códigos compartilhados, troque-os antes de divulgar a aplicação; a rotação é feita atualizando as variáveis e reimplantando. A API limita tentativas inválidas por conta. O endpoint de ativação cria `users/{uid}` e `users/{uid}/devices/{deviceHash}` com Admin SDK, sem permitir que o cliente altere seu próprio papel.
 

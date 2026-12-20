@@ -72,7 +72,17 @@ Uma imagem por documento; cada veículo aceita até 12 fotos. As fotos são redu
   ownerUid: string,                 // mesmo UID do lead
   status: "open" | "closed",
   createdAt: Timestamp,
-  lastMessageAt: Timestamp
+  lastMessageAt: Timestamp,
+  aiLabel?: "Só curioso" | "Possível cliente" | "Pronto para fechar" | "Precisa de retorno",
+  aiSummary?: string,
+  aiAlert?: boolean,
+  aiAnalysis?: {
+    label: string,
+    summary: string,
+    alert: boolean,
+    confidence: number,
+    analyzedAt: Timestamp
+  }
 }
 
 // chats/{chatId}/messages/{messageId}
