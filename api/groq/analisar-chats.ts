@@ -4,14 +4,11 @@ import {
   corsHeaders,
   requestBody,
   requirePost,
-  sendApiError,
   sendJson,
   TeamAccessError,
   verifiedIdentity,
 } from '../../server/teamAccess.js'
 import { callGroq, groqConfig } from '../../server/groq.js'
-
-const labels = ['Só curioso', 'Possível cliente', 'Pronto para fechar', 'Precisa de retorno']
 
 async function handler(request: Request) {
   let headers = new Headers()
@@ -56,7 +53,7 @@ async function handler(request: Request) {
     const config = await groqConfig()
     const raw = await callGroq(config.functions.analisadorChats, [
       { role: 'system', content: `Mensagens recentes:\n${messages.map((item) => `${item.role}: ${item.content}`).join('\n')}` },
-    ])
+    ], process.env.GROQ_MODEL_ANALISADOR)
     let analysis: { label?: unknown; summary?: unknown; alert?: unknown; confidence?: unknown }
     try {
       const jsonText = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
@@ -64,6 +61,7 @@ async function handler(request: Request) {
     } catch {
       throw new TeamAccessError('A análise da Groq não veio em JSON válido.', 502)
     }
+    const labels = config.functions.analisadorChats.validLabels || []
     const label = labels.includes(String(analysis.label)) ? String(analysis.label) : 'Só curioso'
     const summary = typeof analysis.summary === 'string' ? analysis.summary.slice(0, 500) : 'Sem resumo disponível.'
     const alert = analysis.alert === true
@@ -75,10 +73,12 @@ async function handler(request: Request) {
       aiLabel: label,
       aiSummary: summary,
       aiAlert: alert,
+      aiLastAnalyzedAt: FieldValue.serverTimestamp(),
     }, { merge: true })
-    return sendJson(200, { label, summary, alert, confidence }, headers)
+    return sendJson(200, { ok: true, data: { label, summary, alert, confidence } }, headers)
   } catch (reason) {
-    return sendApiError(reason, 'Não foi possível analisar o chat.', headers)
+    const status = reason instanceof TeamAccessError ? reason.statusCode : 500
+    return sendJson(status, { ok: false, error: status === 500 ? 'Não foi possível analisar o chat.' : reason instanceof Error ? reason.message : 'Solicitação inválida.' }, headers)
   }
 }
 

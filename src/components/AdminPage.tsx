@@ -131,6 +131,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   const [selectedChatId, setSelectedChatId] = useState('')
   const [editor, setEditor] = useState<VehicleEditor | null>(null)
   const [search, setSearch] = useState('')
+  const [aiLabelFilter, setAiLabelFilter] = useState('all')
   const [draftMessage, setDraftMessage] = useState('')
   const [loading, setLoading] = useState(canManage)
   const [saving, setSaving] = useState(false)
@@ -182,6 +183,32 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
       (reason: Error) => setError(`Não foi possível carregar as mensagens: ${reason.message}`),
     )
   }, [selectedChatId])
+
+  useEffect(() => {
+    const chat = chats.find((item) => item.id === selectedChatId)
+    if (!chat) return
+    const lastMessage = chat.lastMessageAt?.toMillis?.() ?? 0
+    const lastAnalysis = chat.aiLastAnalyzedAt?.toMillis?.() ?? 0
+    if (lastMessage > lastAnalysis) void analyzeNow()
+  }, [selectedChatId, chats])
+
+  async function analyzeNow() {
+    if (!auth?.currentUser || !selectedChatId) return
+    try {
+      const token = await auth.currentUser.getIdToken()
+      const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+      const response = await fetch(`${apiBase}/api/groq/analisar-chats`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: selectedChatId }),
+      })
+      const payload = await response.json() as { ok?: boolean; error?: string }
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível analisar.')
+      setNotice('Chat analisado.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível analisar.')
+    }
+  }
 
   const filteredVehicles = useMemo(() => {
     const term = search.trim().toLocaleLowerCase('pt-BR')
@@ -474,6 +501,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
         text,
         senderId: auth.currentUser.uid,
         senderRole: 'staff',
+        author: 'funcionario',
         createdAt: now,
       })
       batch.update(doc(db, 'chats', selectedChat.id), { lastMessageAt: now })
@@ -573,8 +601,9 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                     <div className="lead-avatar">{lead.name.split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toLocaleUpperCase('pt-BR')}</div>
                     <div className="lead-main">
                       <div className="lead-title-row"><h2>{lead.name}</h2><time>{dateLabel(lead.lastMessageAt)}</time></div>
-                      <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{leadScoreLabel[lead.score] ?? 'Frio'}</span>{lead.interest && <span className="interest-tag">{lead.interest}</span>}</div>
+                      <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{leadScoreLabel[lead.score] ?? 'Frio'}</span>{lead.aiLabel && <span className={`ai-label ai-label-${lead.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{lead.aiLabel}</span>} {lead.interest && <span className="interest-tag">{lead.interest}</span>}</div>
                       <p>{lead.lastMessage || `Novo contato pelo site · ${lead.phone}`}</p>
+                      {(lead.aiSummary || lead.aiAlert) && <p>{lead.aiAlert ? 'Alerta: requer atenção. ' : ''}{lead.aiSummary}</p>}
                       <a className="admin-lead-contact" href={`tel:${lead.phone}`}>{lead.phone}</a>
                     </div>
                     <div className="admin-lead-controls">
@@ -591,15 +620,20 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
 
         {tab === 'chats' && (
           <section className="admin-section">
-            <div className="admin-section-heading"><div><h2>Conversas com clientes</h2><p>Leia o histórico, responda e encerre atendimentos.</p></div><span className="summary-live"><span /> Atualização ao vivo</span></div>
+            <div className="admin-section-heading"><div><h2>Conversas com clientes</h2><p>Leia o histórico, responda e encerre atendimentos.</p></div><label>Etiqueta<select value={aiLabelFilter} onChange={(event) => setAiLabelFilter(event.target.value)}><option value="all">Todas</option><option value="Só curioso">Só curioso</option><option value="Possível cliente">Possível cliente</option><option value="Pronto para fechar">Pronto para fechar</option><option value="Precisa de retorno">Precisa de retorno</option></select></label><span className="summary-live"><span /> Atualização ao vivo</span></div>
+            <div className="ai-chat-counters">
+              <span>Pronto para fechar: {chats.filter((chat) => chat.aiLabel === 'Pronto para fechar').length}</span>
+              <span>Possível cliente: {chats.filter((chat) => chat.aiLabel === 'Possível cliente').length}</span>
+              <span>Só curioso: {chats.filter((chat) => chat.aiLabel === 'Só curioso').length}</span>
+            </div>
             <div className="admin-chat-layout">
               <div className="admin-chat-list">
-                {chats.map((chat) => {
+                {chats.filter((chat) => aiLabelFilter === 'all' || chat.aiLabel === aiLabelFilter).map((chat) => {
                   const lead = leads.find((item) => item.id === chat.leadId)
                   return (
                     <button className={`admin-chat-item ${selectedChatId === chat.id ? 'selected' : ''}`} key={chat.id} type="button" onClick={() => setSelectedChatId(chat.id)}>
                       <span className="chat-list-avatar">{lead?.name.slice(0, 1).toLocaleUpperCase('pt-BR') ?? '?'}</span>
-                      <span className="chat-list-copy"><strong>{lead?.name ?? 'Contato'}</strong><small>{lead?.lastMessage || 'Conversa iniciada'}</small><small>{dateLabel(chat.lastMessageAt)}</small></span>
+                      <span className="chat-list-copy"><strong>{lead?.name ?? 'Contato'}</strong>{chat.aiLabel && <small className={`ai-label ai-label-${chat.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{chat.aiLabel}</small>}<small>{lead?.lastMessage || 'Conversa iniciada'}</small><small>{dateLabel(chat.lastMessageAt)}</small></span>
                       <span className={`chat-state ${chat.status}`}>{chat.status === 'open' ? 'Aberta' : 'Encerrada'}</span>
                     </button>
                   )
@@ -609,8 +643,8 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
               {selectedChat ? (
                 <div className="admin-chat-thread">
                   <header className="admin-chat-thread-header">
-                    <div><strong>{selectedLead?.name ?? 'Conversa'}</strong><span>{selectedLead?.phone ?? 'Contato não associado'}</span></div>
-                    {canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}
+                    <div><strong>{selectedLead?.name ?? 'Conversa'}</strong><span>{selectedLead?.phone ?? 'Contato não associado'}</span>{selectedChat.aiLabel && <span className={`ai-label ai-label-${selectedChat.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{selectedChat.aiLabel}</span>}{selectedChat.aiSummary && <small>{selectedChat.aiSummary}</small>}{selectedChat.aiAlert && <strong className="ai-alert">Alerta: requer atenção</strong>}</div>
+                    <div><button type="button" className="chat-close-button" onClick={() => void analyzeNow()}>Analisar agora</button>{canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}</div>
                   </header>
                   <div className="admin-message-list">
                     {visibleMessages.length ? visibleMessages.map((message) => (

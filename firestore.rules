@@ -78,7 +78,8 @@ service cloud.firestore {
         && request.resource.data.lastMessage == ''
         && request.resource.data.createdAt == request.time
         && request.resource.data.lastMessageAt == request.time;
-      allow get, list: if isTeamMember();
+      allow get: if isTeamMember() || (signedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isTeamMember();
       allow update: if canManage() || (
         isTeamMember()
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -101,10 +102,11 @@ service cloud.firestore {
     match /chats/{chatId} {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
-          'leadId', 'ownerUid', 'status', 'createdAt', 'lastMessageAt'
+          'leadId', 'ownerUid', 'status', 'aiMode', 'createdAt', 'lastMessageAt'
         ])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.status == 'open'
+        && request.resource.data.aiMode in ['atendente', 'consultor']
         && request.resource.data.leadId is string
         && ownsLeadAfter(request.resource.data.leadId)
         && request.resource.data.createdAt == request.time
@@ -118,8 +120,8 @@ service cloud.firestore {
       ) || (
         signedIn()
         && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt'])
-        && request.resource.data.lastMessageAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt', 'aiMode'])
+        && (!('aiMode' in request.resource.data) || request.resource.data.aiMode in ['atendente', 'consultor'])
       );
       allow delete: if canManage();
 
@@ -132,20 +134,22 @@ service cloud.firestore {
         allow get, list: if isTeamMember() || ownsChat();
         allow create: if (isTeamMember()
           && request.resource.data.keys().hasOnly([
-            'text', 'senderId', 'senderRole', 'createdAt'
+            'text', 'senderId', 'senderRole', 'author', 'createdAt'
           ])
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.senderRole == 'staff'
+          && request.resource.data.author == 'funcionario'
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 2000
           && request.resource.data.createdAt == request.time) || (
           ownsChat()
           && request.resource.data.keys().hasOnly([
-            'text', 'senderId', 'senderRole', 'createdAt'
+            'text', 'senderId', 'senderRole', 'author', 'createdAt'
           ])
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.senderRole == 'customer'
+          && request.resource.data.author == 'cliente'
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 2000

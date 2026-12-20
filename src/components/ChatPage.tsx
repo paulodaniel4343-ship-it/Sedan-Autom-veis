@@ -3,7 +3,7 @@ import { signInAnonymously } from 'firebase/auth'
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore'
 import { ArrowLeft, ArrowUpRight, MessageCircle, Send, ShieldCheck } from 'lucide-react'
 import { auth, db, firebaseConfigured } from '../firebase'
-import { createConversation, sendChatMessage } from '../data/firebase'
+import { createConversation, sendChatMessage, setChatAiMode } from '../data/firebase'
 import type { ChatMessage } from '../types'
 import { ErrorMessage, FirebaseSetupNotice, LoadingState } from './StatusMessage'
 
@@ -42,6 +42,9 @@ export default function ChatPage({
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
+  const [aiLoading, setAiLoading] = useState(false)
+  const [mode, setMode] = useState<'atendente' | 'consultor'>('atendente')
+  const [retryText, setRetryText] = useState('')
   const [error, setError] = useState(restored.error)
   const messagesEnd = useRef<HTMLDivElement>(null)
 
@@ -82,15 +85,40 @@ export default function ChatPage({
   async function submitMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!db || !user || !chatId || !leadId || !draft.trim()) return
+    await sendToAi(draft)
+  }
+
+  async function sendToAi(text: string) {
+    if (!db || !auth?.currentUser || !chatId || !leadId) return
+    const trimmed = text.trim()
+    if (!trimmed) return
     setSending(true)
+    setAiLoading(true)
     setError('')
     try {
-      await sendChatMessage(db, { chatId, leadId, ownerUid: user.uid, text: draft })
+      await sendChatMessage(db, { chatId, leadId, ownerUid: auth.currentUser.uid, text: trimmed })
       setDraft('')
+      setRetryText('')
+      const token = await auth.currentUser.getIdToken()
+      const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+      const history = messages.slice(-8).map((message) => ({
+        role: message.senderRole === 'customer' ? 'user' as const : 'assistant' as const,
+        content: message.text,
+      }))
+      const response = await fetch(`${apiBase}/api/groq/${mode === 'atendente' ? 'atendente' : 'consultor'}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId, message: trimmed, history }),
+      })
+      const payload = await response.json() as { ok?: boolean; data?: { answer?: string; paused?: boolean }; error?: string }
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível responder agora.')
+      if (payload.data?.paused) setError(payload.data.answer || 'Um atendente humano assumiu a conversa.')
     } catch (reason) {
+      setRetryText(trimmed)
       setError(reason instanceof Error ? reason.message : 'Não foi possível enviar a mensagem.')
     } finally {
       setSending(false)
+      setAiLoading(false)
     }
   }
 
@@ -114,7 +142,14 @@ export default function ChatPage({
         {!firebaseConfigured && <FirebaseSetupNotice />}
         {error && <ErrorMessage message={error} />}
         {hasConversation ? (
-          <div className="chat-messages">
+          <>
+            <div className="chat-ai-modes" role="tablist" aria-label="Modo de atendimento">
+              <button type="button" className={mode === 'atendente' ? 'active' : ''} onClick={() => { setMode('atendente'); if (db && chatId) void setChatAiMode(db, chatId, 'atendente') }}>Atendente Virtual</button>
+              <button type="button" className={mode === 'consultor' ? 'active' : ''} onClick={() => { setMode('consultor'); if (db && chatId) void setChatAiMode(db, chatId, 'consultor') }}>Consultor de necessidades</button>
+            </div>
+            {whatsappNumber && <div className="chat-human-paused"><a href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noreferrer">Falar com a equipe</a></div>}
+            {retryText && <button type="button" className="chat-retry" onClick={() => void sendToAi(retryText)}>Tentar novamente</button>}
+            <div className="chat-messages">
             {messages.length === 0 && <p className="chat-first-note">Pode mandar sua primeira mensagem quando quiser. Nosso time receberá seu contato.</p>}
             {messages.map((message) => (
               <article className={`chat-bubble ${message.senderRole === 'customer' ? 'outgoing' : 'incoming'}`} key={message.id}>
@@ -122,8 +157,10 @@ export default function ChatPage({
                 <time>{message.createdAt?.toDate?.().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) ?? ''}</time>
               </article>
             ))}
+            {aiLoading && <p className="chat-first-note">Digitando...</p>}
             <div ref={messagesEnd} />
-          </div>
+            </div>
+          </>
         ) : (
           <form className="conversation-start-card" onSubmit={beginConversation}>
             <span className="section-kicker">COMECE UMA CONVERSA</span>

@@ -51,6 +51,9 @@ export interface Lead {
   lastMessage: string
   lastMessageAt: Timestamp
   createdAt: Timestamp
+  aiLabel?: string
+  aiSummary?: string
+  aiAlert?: boolean
 }
 
 export interface Chat {
@@ -60,12 +63,18 @@ export interface Chat {
   status: 'open' | 'closed'
   createdAt: Timestamp
   lastMessageAt: Timestamp
+  aiMode?: 'atendente' | 'consultor'
+  aiLabel?: string
+  aiSummary?: string
+  aiAlert?: boolean
+  aiLastAnalyzedAt?: Timestamp
 }
 
 export interface ChatMessage {
   id: string
   text: string
   senderId: string
-  senderRole: 'customer' | 'staff'
+  senderRole: 'customer' | 'staff' | 'assistant'
+  author?: 'cliente' | 'funcionario' | 'ia-atendente' | 'ia-consultor'
   createdAt: Timestamp
 }

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   serverTimestamp,
+  updateDoc,
   writeBatch,
   type Firestore,
 } from 'firebase/firestore'
@@ -31,12 +32,17 @@ export async function createConversation(
     leadId: leadRef.id,
     ownerUid: input.ownerUid,
     status: 'open',
+    aiMode: 'atendente',
     createdAt: now,
     lastMessageAt: now,
   })
   await batch.commit()
 
   return { leadId: leadRef.id, chatId: chatRef.id }
+}
+
+export async function setChatAiMode(db: Firestore, chatId: string, mode: 'atendente' | 'consultor') {
+  await updateDoc(doc(db, 'chats', chatId), { aiMode: mode })
 }
 
 export async function sendChatMessage(
@@ -56,6 +62,7 @@ export async function sendChatMessage(
     text,
     senderId: input.ownerUid,
     senderRole: 'customer',
+    author: 'cliente',
     createdAt: now,
   })
   batch.update(chatRef, { lastMessageAt: now })
