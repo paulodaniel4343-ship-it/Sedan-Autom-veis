@@ -45,6 +45,7 @@ export default function ChatPage({
   const [aiLoading, setAiLoading] = useState(false)
   const [retryText, setRetryText] = useState('')
   const [handoffFixedShown, setHandoffFixedShown] = useState(false)
+  const vehicleInterestId = new URLSearchParams(window.location.search).get('veiculo')?.trim() ?? ''
   const [error, setError] = useState(restored.error)
   const messagesEnd = useRef<HTMLDivElement>(null)
 
@@ -108,7 +109,7 @@ export default function ChatPage({
       const response = await fetch(`${apiBase}/api/groq/atendente`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chatId, message: trimmed, history }),
+        body: JSON.stringify({ chatId, message: trimmed, history, vehicleId: vehicleInterestId || undefined }),
       })
       const payload = await response.json() as { ok?: boolean; data?: { answer?: string; paused?: boolean; handoff?: boolean }; error?: string }
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível responder agora.')
@@ -158,7 +159,7 @@ export default function ChatPage({
         <div className="chat-date"><span>ATENDIMENTO</span></div>
         <div className="chat-welcome">
           <div className="welcome-icon"><MessageCircle size={20} /></div>
-          <div><strong>Olá! Que bom ter você por aqui.</strong><p>Conte o que está procurando e nossa equipe vai ajudar a encontrar o carro ideal.</p></div>
+          <div><strong>Olá! Que bom ter você por aqui.</strong><p>{vehicleInterestId ? `Seu interesse no veículo ${vehicleInterestId} foi levado ao atendimento.` : 'Conte o que está procurando e nossa equipe vai ajudar a encontrar o carro ideal.'}</p></div>
         </div>
         {!firebaseConfigured && <FirebaseSetupNotice />}
         {error && <ErrorMessage message={error} />}

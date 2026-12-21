@@ -87,6 +87,27 @@ const initialVehicleForm = (): VehicleForm => ({
   featured: false,
 })
 
+function formatPriceInput(value: number | string) {
+  const digits = String(value ?? '').replace(/\D/g, '')
+  if (!digits) return ''
+  const cents = Number(digits)
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2 }).format(cents / 100)
+}
+
+function parsePriceInput(value: string) {
+  const digits = value.replace(/\D/g, '')
+  return digits ? Number(digits) / 100 : null
+}
+
+function formatMileageInput(value: number | string) {
+  const digits = String(value ?? '').replace(/\D/g, '')
+  return digits ? new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(Number(digits)) : ''
+}
+
+function parseMileageInput(value: string) {
+  return Number(value.replace(/\D/g, '')) || 0
+}
+
 const categoryOptions: VehicleCategory[] = ['SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
 const vehicleStatusLabel: Record<VehicleStatus, string> = {
   available: 'Disponível',
@@ -134,6 +155,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   const [editor, setEditor] = useState<VehicleEditor | null>(null)
   const [search, setSearch] = useState('')
   const [aiLabelFilter, setAiLabelFilter] = useState('all')
+  const [deleteLeadWithChat, setDeleteLeadWithChat] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(() => window.localStorage.getItem('sedan-admin-sound') === 'on')
   const knownHandoffs = useRef(new Set<string>())
   const [draftMessage, setDraftMessage] = useState('')
@@ -277,8 +299,8 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
           version: vehicle.version ?? '',
           year: vehicle.year ?? '',
           category: vehicle.category ?? 'Sedan',
-          price: vehicle.price === null || vehicle.price === undefined ? '' : String(vehicle.price),
-          mileage: String(vehicle.mileage ?? 0),
+          price: vehicle.price === null || vehicle.price === undefined ? '' : formatPriceInput(Math.round(vehicle.price * 100)),
+          mileage: formatMileageInput(vehicle.mileage ?? 0),
           fuel: vehicle.fuel ?? '',
           transmission: vehicle.transmission ?? '',
           color: vehicle.color ?? '',
@@ -446,8 +468,8 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   async function saveVehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!db || !editor) return
-    const mileage = Number(editor.form.mileage)
-    const price = editor.form.price.trim() ? Number(editor.form.price) : null
+    const mileage = parseMileageInput(editor.form.mileage)
+    const price = parsePriceInput(editor.form.price)
     if (!Number.isFinite(mileage) || mileage < 0 || (price !== null && (!Number.isFinite(price) || price < 0))) {
       setError('Informe valores válidos para quilometragem e preço.')
       return
@@ -578,14 +600,14 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
     }
   }
 
-  async function apiTeamAction(path: string, chatId: string) {
+  async function apiTeamAction(path: string, chatId: string, extra: Record<string, unknown> = {}) {
     if (!auth?.currentUser) return
     const token = await auth.currentUser.getIdToken()
     const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
     const response = await fetch(`${apiBase}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chatId }),
+      body: JSON.stringify({ chatId, ...extra }),
     })
     const payload = await response.json() as { ok?: boolean; error?: string }
     if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível concluir a operação.')
@@ -603,7 +625,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   async function deleteChat(chat: Chat) {
     if (!window.confirm('Excluir definitivamente esta conversa e todas as mensagens?')) return
     try {
-      await apiTeamAction('/api/chats/delete', chat.id)
+      await apiTeamAction('/api/chats/delete', chat.id, { deleteLead: deleteLeadWithChat })
       setSelectedChatId('')
       setNotice('Conversa excluída.')
     } catch (reason) {
@@ -758,6 +780,10 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                       <label>Etapa<select value={lead.status} onChange={(event) => void updateLead(lead, { status: event.target.value as Lead['status'] })}>{Object.entries(leadStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                     </div>
                     <a className="lead-whatsapp" href={`https://wa.me/${lead.phone.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`Responder ${lead.name} no WhatsApp`}><MessageCircle size={19} /></a>
+                    <button type="button" className="lead-delete-button" onClick={async () => {
+                      if (!db || !window.confirm(`Excluir definitivamente o lead ${lead.name}?`)) return
+                      await deleteDoc(doc(db, 'leads', lead.id))
+                    }}>Excluir lead</button>
                   </article>
                 ))}
               </div>
@@ -795,6 +821,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                     <div>
                       <button type="button" className="chat-close-button" onClick={() => void analyzeNow()}>Analisar agora</button>
                       <button type="button" className="chat-close-button" onClick={() => void returnToAi(selectedChat)}>Devolver à IA</button>
+                      {canManage && <label className="delete-lead-check"><input type="checkbox" checked={deleteLeadWithChat} onChange={(event) => setDeleteLeadWithChat(event.target.checked)} /> Excluir também o lead</label>}
                       {canManage && <button type="button" className="chat-close-button danger" onClick={() => void deleteChat(selectedChat)}>Excluir conversa</button>}
                       {canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}
                     </div>
@@ -858,8 +885,8 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                   }
                   setEditor({ ...editor, form: { ...editor.form, category: event.target.value as VehicleCategory } })
                 }}>{(categories.length ? categories.filter((category) => category.active).map((category) => category.name) : categoryOptions).map((category) => <option key={category}>{category}</option>)}<option value="__new__">+ Nova categoria</option></select></label>
-                <label>Preço (R$)<input type="number" min="0" step="0.01" value={editor.form.price} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, price: event.target.value } })} placeholder="Deixe vazio para preço sob consulta" /></label>
-                <label>Quilometragem<input type="number" min="0" step="1" required value={editor.form.mileage} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, mileage: event.target.value } })} /></label>
+                <label>Preço (R$)<input type="text" inputMode="decimal" value={editor.form.price} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, price: formatPriceInput(event.target.value) } })} placeholder="R$ 0,00" /></label>
+                <label>Quilometragem<input type="text" inputMode="numeric" value={editor.form.mileage} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, mileage: formatMileageInput(event.target.value) } })} /></label>
                 <label>Câmbio<input list="vehicle-transmissions" required value={editor.form.transmission} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, transmission: event.target.value } })} placeholder="Automático" /></label>
                 <label>Combustível<input list="vehicle-fuels" required value={editor.form.fuel} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, fuel: event.target.value } })} placeholder="Flex" /></label>
                 <label>Cor<input list="vehicle-colors" value={editor.form.color} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, color: event.target.value } })} placeholder="Prata" /></label>

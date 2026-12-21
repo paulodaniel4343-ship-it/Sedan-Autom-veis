@@ -85,11 +85,7 @@ export default function VehicleDetailPage({
       ? [{ id: 'capa-thumb', data: vehicle.capaThumb, capa: true, ordem: 0 }]
       : []
   const activePhoto = gallery.find((photo) => photo.id === selectedId) ?? gallery[0]
-  const whatsappNumber = (import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined)?.replace(/\D/g, '')
-  const message = vehicle
-    ? encodeURIComponent(`Olá! Tenho interesse no ${vehicle.make} ${vehicle.model} ${vehicle.version}.`)
-    : ''
-  const contactHref = whatsappNumber ? `https://wa.me/${whatsappNumber}?text=${message}` : '/chat'
+  const contactHref = `/chat?veiculo=${encodeURIComponent(vehicleId)}`
 
   if (!firebaseConfigured) {
     return <main className="vehicle-detail-page"><FirebaseSetupNotice /></main>
@@ -171,9 +167,9 @@ export default function VehicleDetailPage({
           </div>
           {vehicle.features?.length ? <div className="detail-features"><strong>Opcionais</strong><ul>{vehicle.features.map((feature) => <li key={feature}>{feature}</li>)}</ul></div> : null}
 
-          <a className="detail-contact" href={contactHref} target={whatsappNumber ? '_blank' : undefined} rel={whatsappNumber ? 'noreferrer' : undefined}>
+          <button className="detail-contact" type="button" onClick={() => onNavigate(contactHref)}>
             <MessageCircle size={18} /> Tenho interesse neste veículo <ArrowRight size={17} />
-          </a>
+          </button>
           <p className="detail-trust"><ShieldCheck size={15} /> Atendimento próximo, sem compromisso.</p>
         </aside>
       </section>

@@ -36,9 +36,12 @@ async function handler(request: Request) {
       return { id: doc.id, marca: data.make, modelo: data.model, ano: data.year, preco: data.price, km: data.mileage, cambio: data.transmission, combustivel: data.fuel }
     })
     const history = Array.isArray(body.history) ? body.history.slice(-8) : []
+    const vehicleContext = typeof body.vehicleId === 'string' && body.vehicleId.trim()
+      ? `Veículo de interesse informado pelo cliente: ${body.vehicleId.trim()}`
+      : ''
     etapa = 'chamada_groq'
     const answerRaw = await callGroq(config.functions.atendenteVirtual, [
-      { role: 'system', content: `Contexto: ${JSON.stringify({ company: config.businessContext, inventory })}` },
+      { role: 'system', content: `Contexto: ${JSON.stringify({ company: config.businessContext, inventory })}${vehicleContext ? `\n${vehicleContext}` : ''}` },
       ...history.map((item: { role: 'user' | 'assistant'; content: string }) => ({ role: item.role, content: item.content })),
       { role: 'user', content: input.message },
     ], process.env.GROQ_MODEL_ATENDENTE)

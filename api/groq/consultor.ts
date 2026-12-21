@@ -52,10 +52,13 @@ async function handler(request: Request) {
       etapa = 'analise'
       await analyzeChatIfDue(input.chatId).catch(() => undefined)
     }
-    const recommendations = inventory.filter((vehicle) =>
-      answer.toLocaleLowerCase('pt-BR').includes(String(vehicle.id).toLocaleLowerCase('pt-BR'))
-      || answer.toLocaleLowerCase('pt-BR').includes(String(vehicle.modelo).toLocaleLowerCase('pt-BR')),
-    ).slice(0, 5)
+    const normalizedAnswer = answer.toLocaleLowerCase('pt-BR')
+    const mentioned = inventory.filter((vehicle) =>
+      normalizedAnswer.includes(String(vehicle.id).toLocaleLowerCase('pt-BR'))
+      || normalizedAnswer.includes(String(vehicle.modelo).toLocaleLowerCase('pt-BR'))
+      || normalizedAnswer.includes(String(vehicle.marca).toLocaleLowerCase('pt-BR')),
+    )
+    const recommendations = (mentioned.length ? mentioned : inventory).slice(0, 3)
     return sendJson(200, { ok: true, data: { answer, recommendations } }, headers)
   } catch (reason) {
     logServerFailure(etapa, reason)

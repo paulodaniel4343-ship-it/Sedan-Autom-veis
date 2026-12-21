@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { signInAnonymously } from 'firebase/auth'
 import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore'
-import { ArrowRight, CarFront, Check, ChevronDown, MessageCircle, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import { ArrowRight, CarFront, ChevronDown, MessageCircle, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { auth, db, firebaseConfigured } from '../firebase'
 import { mensagemErroFirebase } from '../lib/firebaseErrors'
 import type { Vehicle, VehicleCategory, VehicleCategoryRecord } from '../types'
 import { ErrorMessage, FirebaseSetupNotice, LoadingState } from './StatusMessage'
-import { heroSlides } from '../data/heroSlides'
 
 const fallbackCategories: Array<'Todos' | VehicleCategory> = ['Todos', 'SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
 const whatsappNumber = import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined
@@ -27,11 +26,6 @@ function VehicleCard({
   vehicle: Vehicle
   onNavigate: (path: string) => void
 }) {
-  const message = encodeURIComponent(`Olá! Tenho interesse no ${vehicleName(vehicle)}.`)
-  const href = whatsappNumber
-    ? `https://wa.me/${whatsappNumber.replace(/\D/g, '')}?text=${message}`
-    : '/chat'
-
   return (
     <article className="vehicle-card">
       <div className="vehicle-image">
@@ -55,9 +49,9 @@ function VehicleCard({
         <p className="vehicle-specs">{vehicle.fuel} <span>·</span> {vehicle.transmission} <span>·</span> {vehicle.mileage.toLocaleString('pt-BR')} km</p>
         <div className="vehicle-card-bottom">
           <strong>{formatPrice(vehicle.price)}</strong>
-          <a className="whatsapp-button" href={href} target={whatsappNumber ? '_blank' : undefined} rel={whatsappNumber ? 'noreferrer' : undefined}>
+          <button className="whatsapp-button" type="button" onClick={() => onNavigate(`/chat?veiculo=${encodeURIComponent(vehicle.id)}`)}>
             <MessageCircle size={17} /> Tenho interesse
-          </a>
+          </button>
         </div>
       </div>
     </article>
@@ -77,15 +71,6 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
   const [consultorVehicles, setConsultorVehicles] = useState<Array<{ id: string; marca?: string; modelo?: string; ano?: string }>>([])
   const [consultorLoading, setConsultorLoading] = useState(false)
   const [categories, setCategories] = useState<VehicleCategoryRecord[]>([])
-  const [heroIndex, setHeroIndex] = useState(0)
-  const [heroPaused, setHeroPaused] = useState(false)
-
-  useEffect(() => {
-    if (heroPaused || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const timer = window.setInterval(() => setHeroIndex((current) => (current + 1) % heroSlides.length), 5000)
-    return () => window.clearInterval(timer)
-  }, [heroPaused])
-
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const observer = new IntersectionObserver((entries) => {
@@ -192,16 +177,11 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           </button>
           <div className="hero-proof"><ShieldCheck size={18} /><span>Veículos selecionados e revisados</span><span className="proof-divider">·</span><span>Atendimento próximo</span></div>
         </div>
-        <div className="hero-art hero-carousel" onMouseEnter={() => setHeroPaused(true)} onMouseLeave={() => setHeroPaused(false)}>
-          <div className="hero-carousel-track">
-            {heroSlides.map((slide, index) => <img key={slide.src} className={index === heroIndex ? 'active' : ''} src={slide.src} alt={slide.alt} />)}
-          </div>
-          <button className="hero-carousel-arrow previous" type="button" aria-label="Foto anterior" onClick={() => setHeroIndex((heroIndex - 1 + heroSlides.length) % heroSlides.length)}>‹</button>
-          <button className="hero-carousel-arrow next" type="button" aria-label="Próxima foto" onClick={() => setHeroIndex((heroIndex + 1) % heroSlides.length)}>›</button>
-          <div className="hero-carousel-dots">{heroSlides.map((slide, index) => <button key={slide.src} type="button" className={index === heroIndex ? 'active' : ''} aria-label={`Mostrar foto ${index + 1}`} onClick={() => setHeroIndex(index)} />)}</div>
-          <div className="hero-note"><span className="note-check"><Check size={16} /></span><span><b>Boas escolhas.</b><small>Boas histórias pela frente.</small></span></div>
+        <div className="hero-art hero-featured-card">
+          {vehicles.find((vehicle) => vehicle.featured)?.capaThumb
+            ? <img src={vehicles.find((vehicle) => vehicle.featured)?.capaThumb} alt="Veículo em destaque" />
+            : <div className="hero-featured-placeholder"><CarFront size={64} /><span>Veículo em destaque</span></div>}
         </div>
-        <div className="hero-index"><span>01</span> / 03</div>
       </section>
 
       <section className="stock-section reveal-section" id="estoque">
@@ -247,9 +227,10 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
       {consultorOpen && (
         <section className="consultor-panel" aria-label="Consultor de necessidades">
           <header><strong>Consultor de necessidades</strong><button type="button" onClick={() => setConsultorOpen(false)} aria-label="Fechar"><X size={18} /></button></header>
-          <textarea value={consultorQuestion} onChange={(event) => setConsultorQuestion(event.target.value)} placeholder="Ex.: preciso de um SUV para família, até R$ 120 mil" />
+          <textarea value={consultorQuestion} onChange={(event) => setConsultorQuestion(event.target.value)} placeholder="Descreva o carro que procura (ex.: SUV automático até R$ 120 mil)" />
           <button type="button" disabled={consultorLoading || !consultorQuestion.trim()} onClick={() => void askConsultor()}>{consultorLoading ? 'Consultando...' : 'Consultar'}</button>
           {consultorAnswer && <p className="consultor-answer">{consultorAnswer}</p>}
+          <button type="button" className="consultor-attendant" onClick={() => onNavigate('/chat')}>Falar com o atendente</button>
           {consultorVehicles.length > 0 && <div className="consultor-recommendations">{consultorVehicles.map((vehicle) => (
             <button type="button" key={vehicle.id} onClick={() => onNavigate(`/veiculo/${encodeURIComponent(vehicle.id)}`)}>{vehicle.marca} {vehicle.modelo} {vehicle.ano}</button>
           ))}</div>}

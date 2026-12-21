@@ -14,7 +14,12 @@ async function handler(request: Request) {
     const body = await requestBody(request)
     if (typeof body.chatId !== 'string' || !body.chatId.trim()) throw new TeamAccessError('Conversa inválida.', 400)
     const chatId = body.chatId.trim()
+    const chat = await adminDb().collection('chats').doc(chatId).get()
     await adminDb().recursiveDelete(adminDb().collection('chats').doc(chatId))
+    if (body.deleteLead === true) {
+      const leadId = chat.data()?.leadId
+      if (typeof leadId === 'string' && leadId) await adminDb().collection('leads').doc(leadId).delete()
+    }
     return sendJson(200, { ok: true }, headers)
   } catch (reason) {
     const status = reason instanceof TeamAccessError ? reason.statusCode : 500
