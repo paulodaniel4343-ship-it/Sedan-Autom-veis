@@ -109,6 +109,10 @@ async function gerarThumb(data: string) {
 export async function adicionarFoto(veiculoId: string, file: File) {
   return comErro('Não foi possível adicionar a foto', async () => {
     const database = firestore()
+    const sourceBitmap = await createImageBitmap(file)
+    const sourceWidth = sourceBitmap.width
+    const sourceHeight = sourceBitmap.height
+    sourceBitmap.close()
     const data = await comprimirImagem(file, 1000, 0.7)
     if (data.length >= MAX_FOTO_CARACTERES) {
       throw new Error('A foto comprimida excede o limite de 900.000 caracteres.')
@@ -140,6 +144,8 @@ export async function adicionarFoto(veiculoId: string, file: File) {
 
       transaction.set(fotoRef, {
         data,
+        width: sourceWidth,
+        height: sourceHeight,
         ordem,
         capa,
         criadoEm: serverTimestamp(),
@@ -147,7 +153,7 @@ export async function adicionarFoto(veiculoId: string, file: File) {
       transaction.update(veiculoRef, {
         fotosCount: fotosCount + 1,
         updatedAt: serverTimestamp(),
-        ...(capa ? { capaThumb: thumb } : {}),
+        ...(capa ? { capaThumb: thumb, capaThumbWidth: sourceWidth, capaThumbHeight: sourceHeight } : {}),
       })
     })
 
@@ -175,6 +181,8 @@ export async function definirCapa(veiculoId: string, fotoId: string) {
     }
     batch.update(doc(database, 'veiculos', veiculoId), {
       capaThumb: thumb,
+      capaThumbWidth: selecionada.width,
+      capaThumbHeight: selecionada.height,
       updatedAt: serverTimestamp(),
     })
     await batch.commit()

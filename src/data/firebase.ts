@@ -9,7 +9,7 @@ import {
 
 export async function createConversation(
   db: Firestore,
-  input: { name: string; phone: string; ownerUid: string },
+  input: { name: string; phone: string; ownerUid: string; veiculoId?: string; veiculoNome?: string },
 ) {
   const leadRef = doc(collection(db, 'leads'))
   const chatRef = doc(collection(db, 'chats'))
@@ -21,6 +21,8 @@ export async function createConversation(
     phone: input.phone.trim(),
     ownerUid: input.ownerUid,
     source: 'website',
+    ...(input.veiculoId ? { veiculoId: input.veiculoId } : {}),
+    ...(input.veiculoNome ? { veiculoNome: input.veiculoNome } : {}),
     score: 'cold',
     status: 'new',
     lastMessage: '',
@@ -33,6 +35,8 @@ export async function createConversation(
     ownerUid: input.ownerUid,
     status: 'open',
     aiMode: 'atendente',
+    ...(input.veiculoId ? { veiculoId: input.veiculoId } : {}),
+    ...(input.veiculoNome ? { veiculoNome: input.veiculoNome } : {}),
     createdAt: now,
     lastMessageAt: now,
   })

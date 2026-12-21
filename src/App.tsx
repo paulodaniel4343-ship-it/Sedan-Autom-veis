@@ -19,20 +19,21 @@ function isTeamRole(value: unknown): value is TeamRole {
 }
 
 function usePathname() {
-  const [pathname, setPathname] = useState(window.location.pathname)
+  const route = () => `${window.location.pathname}${window.location.search}`
+  const [currentRoute, setCurrentRoute] = useState(route)
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname)
+    const onPopState = () => setCurrentRoute(route())
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
   return {
-    pathname,
+    pathname: currentRoute.split('?')[0],
     navigate(path: string) {
-      if (path === window.location.pathname) return
+      if (path === route()) return
       window.history.pushState(null, '', path)
-      setPathname(path)
+      setCurrentRoute(path)
       window.scrollTo({ top: 0, behavior: 'auto' })
     },
   }

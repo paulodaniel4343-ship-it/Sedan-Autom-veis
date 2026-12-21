@@ -30,6 +30,8 @@ export interface Vehicle {
   featured?: boolean
   imageUrls: string[]
   capaThumb: string
+  capaThumbWidth?: number
+  capaThumbHeight?: number
   fotosCount: number
   status: VehicleStatus
   published: boolean
@@ -40,6 +42,8 @@ export interface Vehicle {
 export interface VehiclePhoto {
   id: string
   data: string
+  width?: number
+  height?: number
   ordem: number
   capa: boolean
   criadoEm: Timestamp
@@ -54,6 +58,8 @@ export interface Lead {
   source: 'website' | 'whatsapp' | 'referral'
   score: LeadScore
   interest?: string
+  veiculoId?: string
+  veiculoNome?: string
   budget?: number
   status: 'new' | 'in_progress' | 'converted' | 'lost'
   lastMessage: string
@@ -72,6 +78,8 @@ export interface Chat {
   createdAt: Timestamp
   lastMessageAt: Timestamp
   aiMode?: 'atendente' | 'consultor'
+  veiculoId?: string
+  veiculoNome?: string
   aiLabel?: string
   aiSummary?: string
   aiAlert?: boolean

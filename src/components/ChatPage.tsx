@@ -46,8 +46,24 @@ export default function ChatPage({
   const [retryText, setRetryText] = useState('')
   const [handoffFixedShown, setHandoffFixedShown] = useState(false)
   const vehicleInterestId = new URLSearchParams(window.location.search).get('veiculo')?.trim() ?? ''
+  const [vehicleInterestName, setVehicleInterestName] = useState('')
   const [error, setError] = useState(restored.error)
   const messagesEnd = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!vehicleInterestId || !db) {
+      setVehicleInterestName('')
+      return
+    }
+    let active = true
+    void getDoc(doc(db, 'veiculos', vehicleInterestId)).then((snapshot) => {
+      if (!active) return
+      const data = snapshot.data()
+      const name = data ? [data.make, data.model, data.version, data.year].filter(Boolean).join(' ') : ''
+      setVehicleInterestName(name)
+    }).catch(() => setVehicleInterestName(''))
+    return () => { active = false }
+  }, [vehicleInterestId])
 
   useEffect(() => {
     if (!db || !chatId) return
@@ -72,7 +88,13 @@ export default function ChatPage({
     setError('')
     try {
       const activeUser = auth.currentUser ?? (await signInAnonymously(auth)).user
-      const session = await createConversation(db, { name, phone, ownerUid: activeUser.uid })
+      const session = await createConversation(db, {
+        name,
+        phone,
+        ownerUid: activeUser.uid,
+        veiculoId: vehicleInterestId || undefined,
+        veiculoNome: vehicleInterestName || undefined,
+      })
       window.localStorage.setItem(sessionKey(activeUser.uid), JSON.stringify(session))
       setLeadId(session.leadId)
       setChatId(session.chatId)
@@ -109,7 +131,7 @@ export default function ChatPage({
       const response = await fetch(`${apiBase}/api/groq/atendente`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chatId, message: trimmed, history, vehicleId: vehicleInterestId || undefined }),
+        body: JSON.stringify({ chatId, message: trimmed, history, vehicleId: vehicleInterestId || undefined, vehicleName: vehicleInterestName || undefined }),
       })
       const payload = await response.json() as { ok?: boolean; data?: { answer?: string; paused?: boolean; handoff?: boolean }; error?: string }
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível responder agora.')
@@ -159,7 +181,7 @@ export default function ChatPage({
         <div className="chat-date"><span>ATENDIMENTO</span></div>
         <div className="chat-welcome">
           <div className="welcome-icon"><MessageCircle size={20} /></div>
-          <div><strong>Olá! Que bom ter você por aqui.</strong><p>{vehicleInterestId ? `Seu interesse no veículo ${vehicleInterestId} foi levado ao atendimento.` : 'Conte o que está procurando e nossa equipe vai ajudar a encontrar o carro ideal.'}</p></div>
+          <div><strong>Olá! Que bom ter você por aqui.</strong><p>{vehicleInterestId ? `Seu interesse no veículo ${vehicleInterestName || 'o veículo escolhido'} foi levado ao atendimento.` : 'Conte o que está procurando e nossa equipe vai ajudar a encontrar o carro ideal.'}</p></div>
         </div>
         {!firebaseConfigured && <FirebaseSetupNotice />}
         {error && <ErrorMessage message={error} />}

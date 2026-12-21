@@ -9,6 +9,8 @@ import { ErrorMessage, FirebaseSetupNotice, LoadingState } from './StatusMessage
 
 const fallbackCategories: Array<'Todos' | VehicleCategory> = ['Todos', 'SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
 const whatsappNumber = import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined
+const USE_FEATURED_VEHICLE_HERO = false
+const STATIC_HERO_IMAGE = '/hero-sedan.jpg'
 
 function vehicleName(vehicle: Vehicle) {
   return [vehicle.make, vehicle.model, vehicle.version].filter(Boolean).join(' ')
@@ -30,7 +32,10 @@ function VehicleCard({
     <article className="vehicle-card">
       <div className="vehicle-image">
         {vehicle.capaThumb
-          ? <img src={vehicle.capaThumb} alt={vehicleName(vehicle)} loading="lazy" />
+          ? <>
+            <img className="vehicle-image-blur" src={vehicle.capaThumb} alt="" aria-hidden="true" />
+            <img className="vehicle-image-main" src={vehicle.capaThumb} alt={vehicleName(vehicle)} loading="lazy" />
+          </>
           : <div className="vehicle-image-empty"><CarFront size={42} strokeWidth={1.4} /><span>Foto em breve</span></div>}
         <span className="category-tag">{vehicle.category}</span>
         {vehicle.featured && <span className="featured-tag">Destaque</span>}
@@ -67,8 +72,8 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
   const [sort, setSort] = useState('recentes')
   const [consultorOpen, setConsultorOpen] = useState(false)
   const [consultorQuestion, setConsultorQuestion] = useState('')
-  const [consultorAnswer, setConsultorAnswer] = useState('')
-  const [consultorVehicles, setConsultorVehicles] = useState<Array<{ id: string; marca?: string; modelo?: string; ano?: string }>>([])
+  const [consultorResumo, setConsultorResumo] = useState('')
+  const [consultorVehicles, setConsultorVehicles] = useState<Array<{ veiculoId: string; nome: string; preco: number | null; km: number; miniatura: string; motivo: string }>>([])
   const [consultorLoading, setConsultorLoading] = useState(false)
   const [categories, setCategories] = useState<VehicleCategoryRecord[]>([])
   useEffect(() => {
@@ -85,7 +90,7 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
   async function askConsultor(question = consultorQuestion) {
     if (!auth || !question.trim()) return
     setConsultorLoading(true)
-    setConsultorAnswer('')
+    setConsultorResumo('')
     setConsultorVehicles([])
     try {
       const activeUser = auth.currentUser ?? (await signInAnonymously(auth)).user
@@ -96,12 +101,12 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: question.trim(), history: [] }),
       })
-      const payload = await response.json() as { ok?: boolean; data?: { answer?: string; recommendations?: Array<{ id: string; marca?: string; modelo?: string; ano?: string }> }; error?: string }
+      const payload = await response.json() as { ok?: boolean; data?: { resumo?: string; recomendacoes?: Array<{ veiculoId: string; nome: string; preco: number | null; km: number; miniatura: string; motivo: string }> }; error?: string }
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível consultar agora.')
-      setConsultorAnswer(payload.data?.answer || '')
-      setConsultorVehicles(payload.data?.recommendations || [])
+      setConsultorResumo((payload.data?.resumo || '').replace(/\*\*/g, ''))
+      setConsultorVehicles(payload.data?.recomendacoes || [])
     } catch (reason) {
-      setConsultorAnswer(reason instanceof Error ? reason.message : 'Não foi possível consultar agora.')
+      setConsultorResumo(reason instanceof Error ? reason.message : 'Não foi possível consultar agora.')
     } finally {
       setConsultorLoading(false)
     }
@@ -161,9 +166,9 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
             <a className="top-nav-link" href="#sobre">Sobre nós</a>
             <button type="button" className="top-nav-link" onClick={() => onNavigate('/chat')}>Fale com a gente</button>
           </nav>
-          <a className="header-contact" href={whatsappNumber ? `https://wa.me/${whatsappNumber.replace(/\D/g, '')}` : '/chat'} target={whatsappNumber ? '_blank' : undefined} rel={whatsappNumber ? 'noreferrer' : undefined}>
+          {whatsappNumber ? <a className="header-contact" href={`https://wa.me/${whatsappNumber.replace(/\D/g, '')}`} target="_blank" rel="noreferrer">
             <MessageCircle size={18} /> <span>WhatsApp</span>
-          </a>
+          </a> : <button className="header-contact" type="button" onClick={() => onNavigate('/chat')}><MessageCircle size={18} /> <span>Atendimento</span></button>}
         </div>
       </header>
 
@@ -178,9 +183,14 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           <div className="hero-proof"><ShieldCheck size={18} /><span>Veículos selecionados e revisados</span><span className="proof-divider">·</span><span>Atendimento próximo</span></div>
         </div>
         <div className="hero-art hero-featured-card">
-          {vehicles.find((vehicle) => vehicle.featured)?.capaThumb
-            ? <img src={vehicles.find((vehicle) => vehicle.featured)?.capaThumb} alt="Veículo em destaque" />
-            : <div className="hero-featured-placeholder"><CarFront size={64} /><span>Veículo em destaque</span></div>}
+          {USE_FEATURED_VEHICLE_HERO
+            ? (vehicles.find((vehicle) => vehicle.featured)?.capaThumb
+              ? <img src={vehicles.find((vehicle) => vehicle.featured)?.capaThumb} alt="Veículo em destaque" />
+              : <div className="hero-featured-placeholder"><CarFront size={64} /><span>Veículo em destaque</span></div>)
+            : <>
+              <div className="hero-featured-placeholder"><CarFront size={64} /><span>Imagem de apresentação</span></div>
+              <img src={STATIC_HERO_IMAGE} alt="Sedan" onError={(event) => { event.currentTarget.style.display = 'none' }} />
+            </>}
         </div>
       </section>
 
@@ -229,10 +239,14 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           <header><strong>Consultor de necessidades</strong><button type="button" onClick={() => setConsultorOpen(false)} aria-label="Fechar"><X size={18} /></button></header>
           <textarea value={consultorQuestion} onChange={(event) => setConsultorQuestion(event.target.value)} placeholder="Descreva o carro que procura (ex.: SUV automático até R$ 120 mil)" />
           <button type="button" disabled={consultorLoading || !consultorQuestion.trim()} onClick={() => void askConsultor()}>{consultorLoading ? 'Consultando...' : 'Consultar'}</button>
-          {consultorAnswer && <p className="consultor-answer">{consultorAnswer}</p>}
+          {consultorResumo && <p className="consultor-answer">{consultorResumo.replace(/\*\*/g, '')}</p>}
           <button type="button" className="consultor-attendant" onClick={() => onNavigate('/chat')}>Falar com o atendente</button>
           {consultorVehicles.length > 0 && <div className="consultor-recommendations">{consultorVehicles.map((vehicle) => (
-            <button type="button" key={vehicle.id} onClick={() => onNavigate(`/veiculo/${encodeURIComponent(vehicle.id)}`)}>{vehicle.marca} {vehicle.modelo} {vehicle.ano}</button>
+            <article className="consultor-vehicle-card" key={vehicle.veiculoId}>
+              {vehicle.miniatura && <img src={vehicle.miniatura} alt="" />}
+              <div><strong>{vehicle.nome}</strong><span>{formatPrice(vehicle.preco)}</span><small>{vehicle.km.toLocaleString('pt-BR')} km</small><p>{vehicle.motivo.replace(/\*\*/g, '')}</p></div>
+              <button type="button" onClick={() => onNavigate(`/veiculo/${encodeURIComponent(vehicle.veiculoId)}`)}>Ver veículo</button>
+            </article>
           ))}</div>}
         </section>
       )}

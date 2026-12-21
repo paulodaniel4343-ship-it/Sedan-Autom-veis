@@ -168,6 +168,11 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [cropKey, setCropKey] = useState<string | null>(null)
+  const [cropRatio, setCropRatio] = useState<'livre' | '4:3' | '16:9' | 'original'>('livre')
+  const [cropRotation, setCropRotation] = useState(0)
+  const [cropZoom, setCropZoom] = useState(1)
+  const [originalAll, setOriginalAll] = useState(false)
   const previewUrls = useRef(new Set<string>())
   const photoSequence = useRef(0)
 
@@ -400,6 +405,63 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
         })),
       ],
     } : current)
+  }
+
+  function openPhotoCrop(photo: EditorPhoto) {
+    setCropKey(photo.key)
+    setCropRatio('livre')
+    setCropRotation(0)
+    setCropZoom(1)
+  }
+
+  async function applyPhotoCrop() {
+    if (!editor || !cropKey) return
+    const photo = editor.photos.find((item) => item.key === cropKey)
+    if (!photo) return
+    const bitmap = await createImageBitmap(photo.file ?? await (await fetch(photo.preview)).blob())
+    const swapped = cropRotation % 180 !== 0
+    const rotatedWidth = swapped ? bitmap.height : bitmap.width
+    const rotatedHeight = swapped ? bitmap.width : bitmap.height
+    const ratio = cropRatio === '4:3' ? 4 / 3 : cropRatio === '16:9' ? 16 / 9 : cropRatio === 'original' ? rotatedWidth / rotatedHeight : 0
+    const cropRatioValue = ratio || rotatedWidth / rotatedHeight
+    let cropWidth = rotatedWidth
+    let cropHeight = cropWidth / cropRatioValue
+    if (cropHeight > rotatedHeight) {
+      cropHeight = rotatedHeight
+      cropWidth = cropHeight * cropRatioValue
+    }
+    cropWidth /= cropZoom
+    cropHeight /= cropZoom
+    const sourceX = (rotatedWidth - cropWidth) / 2
+    const sourceY = (rotatedHeight - cropHeight) / 2
+
+    const rotated = document.createElement('canvas')
+    rotated.width = rotatedWidth
+    rotated.height = rotatedHeight
+    const rotatedContext = rotated.getContext('2d')
+    if (!rotatedContext) return
+    rotatedContext.translate(rotatedWidth / 2, rotatedHeight / 2)
+    rotatedContext.rotate(cropRotation * Math.PI / 180)
+    rotatedContext.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2)
+    const outputWidth = 1200
+    const outputHeight = Math.round(outputWidth / cropRatioValue)
+    const canvas = document.createElement('canvas')
+    canvas.width = outputWidth
+    canvas.height = outputHeight
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.drawImage(rotated, sourceX, sourceY, cropWidth, cropHeight, 0, 0, outputWidth, outputHeight)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+    bitmap.close()
+    if (!blob) return
+    const file = new File([blob], photo.file?.name ?? 'foto-veiculo.jpg', { type: 'image/jpeg' })
+    const preview = URL.createObjectURL(blob)
+    previewUrls.current.add(preview)
+    setEditor((current) => current ? {
+      ...current,
+      photos: current.photos.map((item) => item.key === cropKey ? { ...item, file, preview } : item),
+    } : current)
+    setCropKey(null)
   }
 
   function movePhoto(index: number, direction: -1 | 1) {
@@ -770,7 +832,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                     <div className="lead-avatar">{lead.name.split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toLocaleUpperCase('pt-BR')}</div>
                     <div className="lead-main">
                       <div className="lead-title-row"><h2>{lead.name}</h2><time>{dateLabel(lead.lastMessageAt)}</time></div>
-                      <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{leadScoreLabel[lead.score] ?? 'Frio'}</span>{lead.aiLabel && <span className={`ai-label ai-label-${lead.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{lead.aiLabel}</span>} {lead.interest && <span className="interest-tag">{lead.interest}</span>}</div>
+                      <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{leadScoreLabel[lead.score] ?? 'Frio'}</span>{lead.aiLabel && <span className={`ai-label ai-label-${lead.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{lead.aiLabel}</span>} {(lead.veiculoNome || lead.interest) && <span className="interest-tag">{lead.veiculoNome || lead.interest}</span>}</div>
                       <p>{lead.lastMessage || `Novo contato pelo site · ${lead.phone}`}</p>
                       {(lead.aiSummary || lead.aiAlert) && <p>{lead.aiAlert ? 'Alerta: requer atenção. ' : ''}{lead.aiSummary}</p>}
                       <a className="admin-lead-contact" href={`tel:${lead.phone}`}>{lead.phone}</a>
@@ -909,6 +971,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                         <img src={photo.preview} alt={`Foto ${index + 1} do veículo`} />
                         {photo.cover && <span className="photo-cover-badge"><Star size={12} /> Capa</span>}
                         <div className="admin-photo-actions">
+                          {photo.file && <button type="button" onClick={() => openPhotoCrop(photo)} disabled={saving}>Ajustar foto</button>}
                           <button type="button" onClick={() => movePhoto(index, -1)} disabled={index === 0 || saving} aria-label="Mover foto para cima"><ArrowUp size={15} /></button>
                           <button type="button" onClick={() => movePhoto(index, 1)} disabled={index === editor.photos.length - 1 || saving} aria-label="Mover foto para baixo"><ArrowDown size={15} /></button>
                           {!photo.cover && <button type="button" onClick={() => chooseCover(photo.key)} disabled={saving} aria-label="Definir como capa"><Star size={15} /></button>}
@@ -919,6 +982,27 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                   </div>
                 ) : <div className="admin-photo-empty"><ImagePlus size={22} /><span>Adicione até 12 fotos para apresentar o veículo.</span></div>}
               </section>
+              {cropKey && editor && (() => {
+                const photo = editor.photos.find((item) => item.key === cropKey)
+                return photo ? (
+                  <div className="photo-crop-modal" role="dialog" aria-modal="true" aria-label="Ajustar foto">
+                    <div className="photo-crop-dialog">
+                      <header><strong>Ajustar foto</strong><button type="button" onClick={() => setCropKey(null)} aria-label="Fechar"><X size={18} /></button></header>
+                      <div className="photo-crop-preview"><img src={photo.preview} alt="" style={{ transform: `rotate(${cropRotation}deg) scale(${cropZoom})` }} /></div>
+                      <div className="photo-crop-controls">
+                        <label>Proporção<select value={cropRatio} onChange={(event) => setCropRatio(event.target.value as typeof cropRatio)}><option value="livre">Livre</option><option value="4:3">4:3</option><option value="16:9">16:9</option><option value="original">Original</option></select></label>
+                        <button type="button" onClick={() => setCropRotation((cropRotation + 90) % 360)}>Girar 90°</button>
+                        <label>Zoom<input type="range" min="1" max="3" step=".1" value={cropZoom} onChange={(event) => setCropZoom(Number(event.target.value))} /></label>
+                      </div>
+                      <label className="photo-original-all"><input type="checkbox" checked={originalAll} onChange={(event) => { setOriginalAll(event.target.checked); if (event.target.checked) setCropKey(null) }} /> Usar original em todas</label>
+                      <footer>
+                        <button type="button" onClick={() => setCropKey(null)}>Usar original</button>
+                        <button type="button" className="primary-button" onClick={() => void applyPhotoCrop()}>Aplicar</button>
+                      </footer>
+                    </div>
+                  </div>
+                ) : null
+              })()}
               <footer className="admin-editor-footer">
                 <button className="secondary-button" type="button" onClick={closeEditor} disabled={saving}>Cancelar</button>
                 <button className="primary-button" type="submit" disabled={saving}>{saving ? 'Salvando...' : editor.id ? 'Salvar alterações' : 'Cadastrar veículo'}</button>

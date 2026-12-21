@@ -29,6 +29,33 @@ export default function LeadsPage({ onNavigate }: { onNavigate: (path: string) =
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(Boolean(db))
   const [error, setError] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [deleting, setDeleting] = useState(false)
+
+  async function deleteLeads(all: boolean) {
+    if (!auth?.currentUser) return
+    const confirmation = window.prompt('Digite EXCLUIR para confirmar')
+    if (confirmation !== 'EXCLUIR') return
+    const deleteChats = window.confirm('Também apagar conversas ligadas aos leads?')
+    setDeleting(true)
+    setError('')
+    try {
+      const token = await auth.currentUser.getIdToken()
+      const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+      const response = await fetch(`${apiBase}/api/leads/delete`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all, leadIds: all ? [] : Array.from(selected), deleteChats, confirmation }),
+      })
+      const payload = await response.json() as { ok?: boolean; deleted?: number; error?: string }
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível excluir os leads.')
+      setSelected(new Set())
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível excluir os leads.')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   async function logout() {
     if (!auth) return
@@ -55,7 +82,7 @@ export default function LeadsPage({ onNavigate }: { onNavigate: (path: string) =
   const visibleLeads = useMemo(() => leads.filter((lead) => {
     const matchesScore = filter === 'Todas' || scoreLabel[lead.score] === filter
     const term = search.trim().toLocaleLowerCase('pt-BR')
-    return matchesScore && (!term || `${lead.name} ${lead.phone} ${lead.interest ?? ''} ${lead.lastMessage}`.toLocaleLowerCase('pt-BR').includes(term))
+    return matchesScore && (!term || `${lead.name} ${lead.phone} ${lead.interest ?? ''} ${lead.veiculoNome ?? ''} ${lead.lastMessage}`.toLocaleLowerCase('pt-BR').includes(term))
   }), [filter, leads, search])
 
   return (
@@ -75,15 +102,25 @@ export default function LeadsPage({ onNavigate }: { onNavigate: (path: string) =
           </div>
           <label className="leads-search"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar conversas" aria-label="Buscar conversas" /></label>
         </div>
+        <div className="leads-delete-actions">
+          <button type="button" disabled={!selected.size || deleting} onClick={() => void deleteLeads(false)}>Excluir selecionados ({selected.size})</button>
+          <button type="button" disabled={deleting || !leads.length} onClick={() => void deleteLeads(true)}>Excluir todos os leads</button>
+        </div>
         {error && <ErrorMessage message={error} />}
         {loading ? <LoadingState label="Carregando conversas..." /> : visibleLeads.length ? (
           <div className="lead-list">
             {visibleLeads.map((lead) => (
               <article className="lead-card" key={lead.id}>
+                <input type="checkbox" checked={selected.has(lead.id)} onChange={(event) => setSelected((current) => {
+                  const next = new Set(current)
+                  if (event.target.checked) next.add(lead.id)
+                  else next.delete(lead.id)
+                  return next
+                })} aria-label={`Selecionar ${lead.name}`} />
                 <div className="lead-avatar">{initials(lead.name)}</div>
                 <div className="lead-main">
                   <div className="lead-title-row"><h2>{lead.name}</h2><time>{relativeDate(lead.lastMessageAt?.toDate?.())}</time></div>
-                  <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{scoreLabel[lead.score] ?? 'Novo'}</span>{lead.interest && <span className="interest-tag">{lead.interest}</span>}</div>
+                  <div className="lead-tags"><span className={`score-tag ${lead.score}`}>{scoreLabel[lead.score] ?? 'Novo'}</span>{(lead.veiculoNome || lead.interest) && <span className="interest-tag">{lead.veiculoNome || lead.interest}</span>}</div>
                   <p>{lead.lastMessage || `Novo contato pelo site · ${lead.phone}`}</p>
                 </div>
                 <a className="lead-whatsapp" href={`https://wa.me/${lead.phone.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`Responder ${lead.name} no WhatsApp`}><MessageCircle size={19} /></a>

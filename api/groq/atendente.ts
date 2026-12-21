@@ -36,8 +36,14 @@ async function handler(request: Request) {
       return { id: doc.id, marca: data.make, modelo: data.model, ano: data.year, preco: data.price, km: data.mileage, cambio: data.transmission, combustivel: data.fuel }
     })
     const history = Array.isArray(body.history) ? body.history.slice(-8) : []
-    const vehicleContext = typeof body.vehicleId === 'string' && body.vehicleId.trim()
-      ? `Veículo de interesse informado pelo cliente: ${body.vehicleId.trim()}`
+    let vehicleName = typeof body.vehicleName === 'string' ? body.vehicleName.trim() : ''
+    if (!vehicleName && typeof body.vehicleId === 'string' && body.vehicleId.trim()) {
+      const vehicle = await adminDb().collection('veiculos').doc(body.vehicleId.trim()).get()
+      const data = vehicle.data()
+      if (data) vehicleName = [data.make, data.model, data.version, data.year].filter(Boolean).join(' ')
+    }
+    const vehicleContext = vehicleName
+      ? `Veículo de interesse informado pelo cliente: ${vehicleName}`
       : ''
     etapa = 'chamada_groq'
     const answerRaw = await callGroq(config.functions.atendenteVirtual, [
