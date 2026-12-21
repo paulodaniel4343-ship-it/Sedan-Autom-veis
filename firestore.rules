@@ -59,6 +59,11 @@ service cloud.firestore {
       }
     }
 
+    match /categorias/{categoriaId} {
+      allow get, list: if true;
+      allow create, update, delete: if canManage();
+    }
+
     match /leads/{leadId} {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
@@ -120,8 +125,9 @@ service cloud.firestore {
       ) || (
         signedIn()
         && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt', 'aiMode'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt', 'aiMode', 'clientDeletedAt'])
         && (!('aiMode' in request.resource.data) || request.resource.data.aiMode in ['atendente', 'consultor'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['clientDeletedAt']) || request.resource.data.clientDeletedAt is timestamp)
       );
       allow delete: if canManage();
 

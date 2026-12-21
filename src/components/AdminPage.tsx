@@ -39,10 +39,10 @@ import {
   listarFotos,
   reordenarFotos,
 } from '../lib/fotos'
-import type { Chat, ChatMessage, Lead, TeamRole, Vehicle, VehicleCategory, VehicleStatus } from '../types'
+import type { Chat, ChatMessage, Lead, TeamRole, Vehicle, VehicleCategory, VehicleCategoryRecord, VehicleStatus } from '../types'
 import { ErrorMessage, LoadingState } from './StatusMessage'
 
-type AdminTab = 'vehicles' | 'leads' | 'chats'
+type AdminTab = 'vehicles' | 'leads' | 'chats' | 'categories'
 type VehicleForm = {
   make: string
   model: string
@@ -126,15 +126,23 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
   const [leads, setLeads] = useState<Lead[]>([])
   const [chats, setChats] = useState<Chat[]>([])
+  const [categories, setCategories] = useState<VehicleCategoryRecord[]>([])
+  const [categoryName, setCategoryName] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loadedMessagesChatId, setLoadedMessagesChatId] = useState('')
   const [selectedChatId, setSelectedChatId] = useState('')
   const [editor, setEditor] = useState<VehicleEditor | null>(null)
   const [search, setSearch] = useState('')
   const [aiLabelFilter, setAiLabelFilter] = useState('all')
+  const [soundEnabled, setSoundEnabled] = useState(() => window.localStorage.getItem('sedan-admin-sound') === 'on')
+  const knownHandoffs = useRef(new Set<string>())
   const [draftMessage, setDraftMessage] = useState('')
   const [loading, setLoading] = useState(canManage)
   const [saving, setSaving] = useState(false)
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [aiDescription, setAiDescription] = useState('')
+  const [aiSuggestions, setAiSuggestions] = useState<Record<string, unknown> | null>(null)
+  const [aiLoading, setAiLoading] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -165,12 +173,36 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
       setChats(nextChats)
       setSelectedChatId((current) => current || nextChats[0]?.id || '')
     }, (reason: Error) => setError(`Não foi possível carregar as conversas: ${reason.message}`))
+    const unsubscribeCategories = onSnapshot(query(collection(db!, 'categorias'), orderBy('ordem', 'asc')), (snapshot) => {
+      setCategories(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as VehicleCategoryRecord)))
+      if (snapshot.empty) {
+        const defaults = ['SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
+        defaults.forEach((name, index) => void addDoc(collection(db!, 'categorias'), { name, slug: name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '-'), ordem: index, active: true }))
+      }
+    }, (reason: Error) => setError(`Não foi possível carregar categorias: ${reason.message}`))
     return () => {
       unsubscribeVehicles()
       unsubscribeLeads()
       unsubscribeChats()
+      unsubscribeCategories()
     }
   }, [canManage])
+
+  useEffect(() => {
+    const newHandoffs = chats.filter((chat) => chat.handoff && !knownHandoffs.current.has(chat.id))
+    if (knownHandoffs.current.size && newHandoffs.length && soundEnabled) {
+      const context = new AudioContext()
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      oscillator.connect(gain)
+      gain.connect(context.destination)
+      oscillator.frequency.value = 880
+      gain.gain.value = 0.08
+      oscillator.start()
+      oscillator.stop(context.currentTime + 0.18)
+    }
+    chats.filter((chat) => chat.handoff).forEach((chat) => knownHandoffs.current.add(chat.id))
+  }, [chats, soundEnabled])
 
   useEffect(() => {
     if (!db || !selectedChatId) return
@@ -228,6 +260,9 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
   async function openEditor(vehicle?: Vehicle) {
     setError('')
     setNotice('')
+    setAiEnabled(false)
+    setAiDescription('')
+    setAiSuggestions(null)
     if (!vehicle) {
       setEditor({ form: initialVehicleForm(), photos: [] })
       return
@@ -263,6 +298,49 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível abrir as fotos deste veículo.')
     }
+  }
+
+  async function suggestVehicleData() {
+    if (!auth?.currentUser || !aiDescription.trim()) return
+    setAiLoading(true)
+    setError('')
+    try {
+      const token = await auth.currentUser.getIdToken()
+      const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+      const response = await fetch(`${apiBase}/api/groq/preencher-veiculo`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: aiDescription.trim() }),
+      })
+      const payload = await response.json() as { ok?: boolean; data?: Record<string, unknown>; error?: string }
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível sugerir dados.')
+      setAiSuggestions(payload.data || {})
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível sugerir dados.')
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  function applyAiSuggestions(emptyOnly: boolean) {
+    if (!editor || !aiSuggestions) return
+    const text = (key: string) => typeof aiSuggestions[key] === 'string' ? String(aiSuggestions[key]) : ''
+    const shouldApply = (key: keyof VehicleForm) => !emptyOnly || !String(editor.form[key]).trim()
+    setEditor({
+      ...editor,
+      form: {
+        ...editor.form,
+        ...(shouldApply('make') && text('marca') ? { make: text('marca') } : {}),
+        ...(shouldApply('model') && text('modelo') ? { model: text('modelo') } : {}),
+        ...(shouldApply('version') && text('versao') ? { version: text('versao') } : {}),
+        ...(shouldApply('year') && text('ano') ? { year: text('ano') } : {}),
+        ...(shouldApply('category') && text('categoria') ? { category: text('categoria') } : {}),
+        ...(shouldApply('transmission') && text('cambio') ? { transmission: text('cambio') } : {}),
+        ...(shouldApply('fuel') && text('combustivel') ? { fuel: text('combustivel') } : {}),
+        ...(shouldApply('features') && Array.isArray(aiSuggestions.opcionais) ? { features: aiSuggestions.opcionais.join(', ') } : {}),
+        ...(shouldApply('description') && text('descricao') ? { description: text('descricao') } : {}),
+      },
+    })
   }
 
   function closeEditor() {
@@ -472,6 +550,23 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
     }
   }
 
+  async function createCategory() {
+    if (!db || !categoryName.trim()) return
+    const name = categoryName.trim()
+    await addDoc(collection(db, 'categorias'), {
+      name,
+      slug: name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '-'),
+      ordem: categories.length,
+      active: true,
+    })
+    setCategoryName('')
+  }
+
+  async function updateCategory(category: VehicleCategoryRecord, patch: Partial<VehicleCategoryRecord>) {
+    if (!db) return
+    await updateDoc(doc(db, 'categorias', category.id), patch)
+  }
+
   async function updateChatStatus(chat: Chat) {
     if (!db) return
     const status = chat.status === 'open' ? 'closed' : 'open'
@@ -480,6 +575,39 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
       await updateDoc(doc(db, 'chats', chat.id), { status })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar a conversa.')
+    }
+  }
+
+  async function apiTeamAction(path: string, chatId: string) {
+    if (!auth?.currentUser) return
+    const token = await auth.currentUser.getIdToken()
+    const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+    const response = await fetch(`${apiBase}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatId }),
+    })
+    const payload = await response.json() as { ok?: boolean; error?: string }
+    if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível concluir a operação.')
+  }
+
+  async function returnToAi(chat: Chat) {
+    try {
+      await apiTeamAction('/api/chats/ai-control', chat.id)
+      setNotice('Conversa devolvida à IA.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível devolver à IA.')
+    }
+  }
+
+  async function deleteChat(chat: Chat) {
+    if (!window.confirm('Excluir definitivamente esta conversa e todas as mensagens?')) return
+    try {
+      await apiTeamAction('/api/chats/delete', chat.id)
+      setSelectedChatId('')
+      setNotice('Conversa excluída.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível excluir a conversa.')
     }
   }
 
@@ -552,12 +680,31 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
 
         <nav className="admin-tabs" aria-label="Seções do painel">
           {canManage && <button type="button" className={tab === 'vehicles' ? 'selected' : ''} onClick={() => setTab('vehicles')}><CarFront size={17} /> Veículos <span>{vehicles.length}</span></button>}
+          {canManage && <button type="button" className={tab === 'categories' ? 'selected' : ''} onClick={() => setTab('categories')}>Categorias <span>{categories.length}</span></button>}
           {canManage && <button type="button" className={tab === 'leads' ? 'selected' : ''} onClick={() => setTab('leads')}><UsersRound size={17} /> Leads <span>{leads.length}</span></button>}
           <button type="button" className={tab === 'chats' ? 'selected' : ''} onClick={() => setTab('chats')}><MessageCircle size={17} /> Conversas <span>{chats.length}</span></button>
         </nav>
 
         {error && <ErrorMessage message={error} />}
         {notice && <div className="success-message" role="status">{notice}</div>}
+
+        {canManage && tab === 'categories' && (
+          <section className="admin-section">
+            <div className="admin-section-heading"><div><h2>Categorias</h2><p>Organize os filtros exibidos na vitrine.</p></div></div>
+            <div className="category-admin-create"><input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Nome da categoria" /><button type="button" onClick={() => void createCategory()} disabled={!categoryName.trim()}><Plus size={16} /> Criar</button></div>
+            <div className="category-admin-list">
+              {categories.map((category) => (
+                <div className="category-admin-row" key={category.id}>
+                  <input defaultValue={category.name} onBlur={(event) => { const name = event.target.value.trim(); if (name && name !== category.name) void updateCategory(category, { name, slug: name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '-') }) }} />
+                  <button type="button" onClick={() => void updateCategory(category, { ordem: Math.max(0, category.ordem - 1) })}><ArrowUp size={15} /></button>
+                  <button type="button" onClick={() => void updateCategory(category, { ordem: category.ordem + 1 })}><ArrowDown size={15} /></button>
+                  <button type="button" onClick={() => void updateCategory(category, { active: !category.active })}>{category.active ? 'Desativar' : 'Ativar'}</button>
+                  <button type="button" className="danger" onClick={() => { if (vehicles.some((vehicle) => vehicle.category === category.name)) { setError('Categoria em uso. Reatribua os veículos antes de excluí-la.') ; return } void deleteDoc(doc(db!, 'categorias', category.id)) }}>Excluir</button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {canManage && tab === 'vehicles' && (
           <section className="admin-section">
@@ -620,11 +767,12 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
 
         {tab === 'chats' && (
           <section className="admin-section">
-            <div className="admin-section-heading"><div><h2>Conversas com clientes</h2><p>Leia o histórico, responda e encerre atendimentos.</p></div><label>Etiqueta<select value={aiLabelFilter} onChange={(event) => setAiLabelFilter(event.target.value)}><option value="all">Todas</option><option value="Só curioso">Só curioso</option><option value="Possível cliente">Possível cliente</option><option value="Pronto para fechar">Pronto para fechar</option><option value="Precisa de retorno">Precisa de retorno</option></select></label><span className="summary-live"><span /> Atualização ao vivo</span></div>
+            <div className="admin-section-heading"><div><h2>Conversas com clientes</h2><p>Leia o histórico, responda e encerre atendimentos.</p></div><label className="ai-filter">Etiqueta<select value={aiLabelFilter} onChange={(event) => setAiLabelFilter(event.target.value)}><option value="all">Todas</option><option value="Só curioso">Só curioso</option><option value="Possível cliente">Possível cliente</option><option value="Pronto para fechar">Pronto para fechar</option><option value="Precisa de retorno">Precisa de retorno</option></select></label><button type="button" className="sound-toggle" onClick={() => { const next = !soundEnabled; setSoundEnabled(next); window.localStorage.setItem('sedan-admin-sound', next ? 'on' : 'off') }}>Som {soundEnabled ? 'ligado' : 'desligado'}</button><span className="summary-live"><span /> Atualização ao vivo</span></div>
             <div className="ai-chat-counters">
-              <span>Pronto para fechar: {chats.filter((chat) => chat.aiLabel === 'Pronto para fechar').length}</span>
-              <span>Possível cliente: {chats.filter((chat) => chat.aiLabel === 'Possível cliente').length}</span>
-              <span>Só curioso: {chats.filter((chat) => chat.aiLabel === 'Só curioso').length}</span>
+              <span className="counter-ready">Pronto para fechar: {chats.filter((chat) => chat.aiLabel === 'Pronto para fechar').length}</span>
+              <span className="counter-possible">Possível cliente: {chats.filter((chat) => chat.aiLabel === 'Possível cliente').length}</span>
+              <span className="counter-curious">Só curioso: {chats.filter((chat) => chat.aiLabel === 'Só curioso').length}</span>
+              <span className="counter-handoff">Encaminhados: {chats.filter((chat) => chat.handoff).length}</span>
             </div>
             <div className="admin-chat-layout">
               <div className="admin-chat-list">
@@ -633,7 +781,7 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                   return (
                     <button className={`admin-chat-item ${selectedChatId === chat.id ? 'selected' : ''}`} key={chat.id} type="button" onClick={() => setSelectedChatId(chat.id)}>
                       <span className="chat-list-avatar">{lead?.name.slice(0, 1).toLocaleUpperCase('pt-BR') ?? '?'}</span>
-                      <span className="chat-list-copy"><strong>{lead?.name ?? 'Contato'}</strong>{chat.aiLabel && <small className={`ai-label ai-label-${chat.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{chat.aiLabel}</small>}<small>{lead?.lastMessage || 'Conversa iniciada'}</small><small>{dateLabel(chat.lastMessageAt)}</small></span>
+                      <span className="chat-list-copy"><strong>{lead?.name ?? 'Contato'}</strong>{chat.handoff && <small className="handoff-badge">Encaminhado</small>}{chat.aiLabel && <small className={`ai-label ai-label-${chat.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{chat.aiLabel}</small>}<small>{lead?.lastMessage || 'Conversa iniciada'}</small><small>{dateLabel(chat.lastMessageAt)}</small></span>
                       <span className={`chat-state ${chat.status}`}>{chat.status === 'open' ? 'Aberta' : 'Encerrada'}</span>
                     </button>
                   )
@@ -644,12 +792,17 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
                 <div className="admin-chat-thread">
                   <header className="admin-chat-thread-header">
                     <div><strong>{selectedLead?.name ?? 'Conversa'}</strong><span>{selectedLead?.phone ?? 'Contato não associado'}</span>{selectedChat.aiLabel && <span className={`ai-label ai-label-${selectedChat.aiLabel.replace(/\s+/g, '-').toLowerCase()}`}>{selectedChat.aiLabel}</span>}{selectedChat.aiSummary && <small>{selectedChat.aiSummary}</small>}{selectedChat.aiAlert && <strong className="ai-alert">Alerta: requer atenção</strong>}</div>
-                    <div><button type="button" className="chat-close-button" onClick={() => void analyzeNow()}>Analisar agora</button>{canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}</div>
+                    <div>
+                      <button type="button" className="chat-close-button" onClick={() => void analyzeNow()}>Analisar agora</button>
+                      <button type="button" className="chat-close-button" onClick={() => void returnToAi(selectedChat)}>Devolver à IA</button>
+                      {canManage && <button type="button" className="chat-close-button danger" onClick={() => void deleteChat(selectedChat)}>Excluir conversa</button>}
+                      {canManage && <button className={`chat-close-button ${selectedChat.status}`} type="button" onClick={() => void updateChatStatus(selectedChat)}>{selectedChat.status === 'open' ? 'Encerrar conversa' : 'Reabrir conversa'}</button>}
+                    </div>
                   </header>
                   <div className="admin-message-list">
                     {visibleMessages.length ? visibleMessages.map((message) => (
-                      <article className={`chat-bubble ${message.senderRole === 'staff' ? 'outgoing' : 'incoming'}`} key={message.id}>
-                        <p>{message.text}</p><time>{dateLabel(message.createdAt)}</time>
+                      <article className={`chat-bubble ${message.author?.startsWith('ia-') ? 'ai' : message.senderRole === 'staff' ? 'staff outgoing' : 'customer incoming'}`} key={message.id}>
+                        {message.author?.startsWith('ia-') && <span className="ai-badge">IA</span>}<p>{message.text}</p><time>{dateLabel(message.createdAt)}</time>
                       </article>
                     )) : <p className="admin-no-messages">Ainda não há mensagens nesta conversa.</p>}
                   </div>
@@ -673,17 +826,43 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
             </header>
             <form className="admin-editor-form" onSubmit={(event) => void saveVehicle(event)}>
               {error && <ErrorMessage message={error} />}
+              <details className="vehicle-ai-assistant">
+                <summary><span>✨ Assistente de cadastro (opcional)</span></summary>
+                <div className="vehicle-ai-body">
+                  <label className="ai-toggle"><input type="checkbox" checked={aiEnabled} onChange={(event) => setAiEnabled(event.target.checked)} /><span /> Ligar assistente</label>
+                  {aiEnabled && <>
+                    <label>Descreva o carro<input maxLength={120} value={aiDescription} onChange={(event) => setAiDescription(event.target.value)} placeholder="Ex.: BMW 320i 2012" /></label>
+                    <button type="button" className="secondary-button" disabled={aiLoading || aiDescription.trim().length < 3} onClick={() => void suggestVehicleData()}>{aiLoading ? 'Consultando...' : 'Sugerir dados'}</button>
+                    <small>Dados vêm do conhecimento do modelo, não de consulta em tempo real. Preço, km, cor e placa não são sugeridos.</small>
+                    {aiSuggestions && <div className="ai-suggestions"><strong>Sugestões — confira antes de aplicar</strong>{Object.entries(aiSuggestions).filter(([, value]) => value && (!Array.isArray(value) || value.length)).map(([key, value]) => <span key={key}>{key}: {Array.isArray(value) ? value.join(', ') : String(value)} <em>sugerido pela IA - confira</em></span>)}
+                      <div><button type="button" onClick={() => applyAiSuggestions(true)}>Aplicar campos vazios</button><button type="button" onClick={() => applyAiSuggestions(false)}>Aplicar sugestões</button></div>
+                    </div>}
+                  </>}
+                </div>
+              </details>
               <div className="admin-form-grid">
-                <label>Marca<input required value={editor.form.make} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, make: event.target.value } })} placeholder="Ex.: Toyota" /></label>
+                <datalist id="vehicle-makes">{[...new Set(vehicles.map((vehicle) => vehicle.make).filter(Boolean))].map((value) => <option key={value} value={value} />)}</datalist>
+                <datalist id="vehicle-transmissions">{[...new Set(vehicles.map((vehicle) => vehicle.transmission).filter(Boolean))].map((value) => <option key={value} value={value} />)}</datalist>
+                <datalist id="vehicle-fuels">{[...new Set(vehicles.map((vehicle) => vehicle.fuel).filter(Boolean))].map((value) => <option key={value} value={value} />)}</datalist>
+                <datalist id="vehicle-colors">{[...new Set(vehicles.map((vehicle) => vehicle.color).filter(Boolean))].map((value) => <option key={value} value={value} />)}</datalist>
+                <label>Marca<input list="vehicle-makes" required value={editor.form.make} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, make: event.target.value } })} placeholder="Ex.: Toyota" /></label>
                 <label>Modelo<input required value={editor.form.model} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, model: event.target.value } })} placeholder="Ex.: Corolla" /></label>
                 <label>Versão<input value={editor.form.version} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, version: event.target.value } })} placeholder="Ex.: XEi 2.0" /></label>
                 <label>Ano<input required value={editor.form.year} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, year: event.target.value } })} placeholder="2022/2023" /></label>
-                <label>Categoria<select value={editor.form.category} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, category: event.target.value as VehicleCategory } })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label>
+                <label>Categoria<select value={editor.form.category} onChange={(event) => {
+                  if (event.target.value === '__new__') {
+                    const name = window.prompt('Nome da nova categoria')?.trim()
+                    if (!name || !db) return
+                    void addDoc(collection(db, 'categorias'), { name, slug: name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '-'), ordem: categories.length, active: true }).then(() => setEditor({ ...editor, form: { ...editor.form, category: name } }))
+                    return
+                  }
+                  setEditor({ ...editor, form: { ...editor.form, category: event.target.value as VehicleCategory } })
+                }}>{(categories.length ? categories.filter((category) => category.active).map((category) => category.name) : categoryOptions).map((category) => <option key={category}>{category}</option>)}<option value="__new__">+ Nova categoria</option></select></label>
                 <label>Preço (R$)<input type="number" min="0" step="0.01" value={editor.form.price} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, price: event.target.value } })} placeholder="Deixe vazio para preço sob consulta" /></label>
                 <label>Quilometragem<input type="number" min="0" step="1" required value={editor.form.mileage} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, mileage: event.target.value } })} /></label>
-                <label>Câmbio<input required value={editor.form.transmission} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, transmission: event.target.value } })} placeholder="Automático" /></label>
-                <label>Combustível<input required value={editor.form.fuel} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, fuel: event.target.value } })} placeholder="Flex" /></label>
-                <label>Cor<input value={editor.form.color} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, color: event.target.value } })} placeholder="Prata" /></label>
+                <label>Câmbio<input list="vehicle-transmissions" required value={editor.form.transmission} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, transmission: event.target.value } })} placeholder="Automático" /></label>
+                <label>Combustível<input list="vehicle-fuels" required value={editor.form.fuel} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, fuel: event.target.value } })} placeholder="Flex" /></label>
+                <label>Cor<input list="vehicle-colors" value={editor.form.color} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, color: event.target.value } })} placeholder="Prata" /></label>
                 <label>Opcionais<input value={editor.form.features} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, features: event.target.value } })} placeholder="Ar-condicionado, câmera de ré..." /><small>Separe os itens por vírgula.</small></label>
                 <label>Status<select value={editor.form.status} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, status: event.target.value as VehicleStatus } })}>{Object.entries(vehicleStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                 <label className="admin-form-wide">Descrição<textarea rows={4} value={editor.form.description} onChange={(event) => setEditor({ ...editor, form: { ...editor.form, description: event.target.value } })} placeholder="Conte os detalhes importantes deste veículo." /></label>

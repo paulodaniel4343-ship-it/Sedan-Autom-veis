@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { signInAnonymously } from 'firebase/auth'
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore'
+import { collection, doc, getDoc, onSnapshot, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { ArrowLeft, ArrowUpRight, MessageCircle, Send, ShieldCheck } from 'lucide-react'
 import { auth, db, firebaseConfigured } from '../firebase'
-import { createConversation, sendChatMessage, setChatAiMode } from '../data/firebase'
+import { createConversation, sendChatMessage } from '../data/firebase'
 import type { ChatMessage } from '../types'
 import { ErrorMessage, FirebaseSetupNotice, LoadingState } from './StatusMessage'
 
@@ -43,8 +43,8 @@ export default function ChatPage({
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
-  const [mode, setMode] = useState<'atendente' | 'consultor'>('atendente')
   const [retryText, setRetryText] = useState('')
+  const [handoffFixedShown, setHandoffFixedShown] = useState(false)
   const [error, setError] = useState(restored.error)
   const messagesEnd = useRef<HTMLDivElement>(null)
 
@@ -105,14 +105,15 @@ export default function ChatPage({
         role: message.senderRole === 'customer' ? 'user' as const : 'assistant' as const,
         content: message.text,
       }))
-      const response = await fetch(`${apiBase}/api/groq/${mode === 'atendente' ? 'atendente' : 'consultor'}`, {
+      const response = await fetch(`${apiBase}/api/groq/atendente`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId, message: trimmed, history }),
       })
-      const payload = await response.json() as { ok?: boolean; data?: { answer?: string; paused?: boolean }; error?: string }
+      const payload = await response.json() as { ok?: boolean; data?: { answer?: string; paused?: boolean; handoff?: boolean }; error?: string }
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível responder agora.')
       if (payload.data?.paused) setError(payload.data.answer || 'Um atendente humano assumiu a conversa.')
+      if (payload.data?.handoff) setHandoffFixedShown(true)
     } catch (reason) {
       setRetryText(trimmed)
       setError(reason instanceof Error ? reason.message : 'Não foi possível enviar a mensagem.')
@@ -124,6 +125,26 @@ export default function ChatPage({
 
   const whatsappNumber = (import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined)?.replace(/\D/g, '')
   const hasConversation = Boolean(chatId && leadId)
+
+  async function deleteConversation() {
+    if (!db || !chatId || !window.confirm('Apagar esta conversa da sua visão?')) return
+    await updateDoc(doc(db, 'chats', chatId), { clientDeletedAt: serverTimestamp() })
+    const saved = auth?.currentUser ? sessionKey(auth.currentUser.uid) : ''
+    if (saved) window.localStorage.removeItem(saved)
+    setChatId('')
+    setLeadId('')
+    setMessages([])
+  }
+
+  useEffect(() => {
+    if (!db || !chatId) return
+    void getDoc(doc(db, 'chats', chatId)).then((snapshot) => {
+      if (snapshot.data()?.clientDeletedAt) {
+        setChatId('')
+        setLeadId('')
+      }
+    })
+  }, [chatId])
 
   return (
     <main className="chat-page">
@@ -143,12 +164,10 @@ export default function ChatPage({
         {error && <ErrorMessage message={error} />}
         {hasConversation ? (
           <>
-            <div className="chat-ai-modes" role="tablist" aria-label="Modo de atendimento">
-              <button type="button" className={mode === 'atendente' ? 'active' : ''} onClick={() => { setMode('atendente'); if (db && chatId) void setChatAiMode(db, chatId, 'atendente') }}>Atendente Virtual</button>
-              <button type="button" className={mode === 'consultor' ? 'active' : ''} onClick={() => { setMode('consultor'); if (db && chatId) void setChatAiMode(db, chatId, 'consultor') }}>Consultor de necessidades</button>
-            </div>
             {whatsappNumber && <div className="chat-human-paused"><a href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noreferrer">Falar com a equipe</a></div>}
+            {handoffFixedShown && <div className="chat-system-message">Nossa equipe já foi avisada e vai continuar por aqui.</div>}
             {retryText && <button type="button" className="chat-retry" onClick={() => void sendToAi(retryText)}>Tentar novamente</button>}
+            <button type="button" className="chat-delete" onClick={() => void deleteConversation()}>Apagar conversa</button>
             <div className="chat-messages">
             {messages.length === 0 && <p className="chat-first-note">Pode mandar sua primeira mensagem quando quiser. Nosso time receberá seu contato.</p>}
             {messages.map((message) => (

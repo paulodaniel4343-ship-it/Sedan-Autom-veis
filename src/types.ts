@@ -1,9 +1,17 @@
 import type { Timestamp } from 'firebase/firestore'
 
-export type VehicleCategory = 'SUV' | 'Sedan' | 'Hatch' | 'Picape' | 'Náutica'
+export type VehicleCategory = string
 export type VehicleStatus = 'available' | 'reserved' | 'sold'
 export type LeadScore = 'hot' | 'warm' | 'cold'
 export type TeamRole = 'owner' | 'manager' | 'staff'
+
+export interface VehicleCategoryRecord {
+  id: string
+  name: string
+  slug: string
+  ordem: number
+  active: boolean
+}
 
 export interface Vehicle {
   id: string
@@ -68,6 +76,8 @@ export interface Chat {
   aiSummary?: string
   aiAlert?: boolean
   aiLastAnalyzedAt?: Timestamp
+  handoff?: boolean
+  handoffAt?: Timestamp
 }
 
 export interface ChatMessage {

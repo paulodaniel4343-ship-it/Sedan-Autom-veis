@@ -17,6 +17,11 @@ async function handler(request: Request) {
     const input = validatePublicInput(body)
     etapa = 'dono_do_chat'
     await assertChatOwner(input.chatId, identity.uid)
+    const chatRef = adminDb().collection('chats').doc(input.chatId)
+    const chatSnapshot = await chatRef.get()
+    if (chatSnapshot.data()?.handoff === true) {
+      return sendJson(200, { ok: true, data: { handoff: true, answer: 'Nossa equipe já foi avisada e vai continuar por aqui.' } }, headers)
+    }
     etapa = 'rate_limit'
     rateLimit(request, identity.uid)
     if (await recentHumanResponse(input.chatId)) {
@@ -32,18 +37,24 @@ async function handler(request: Request) {
     })
     const history = Array.isArray(body.history) ? body.history.slice(-8) : []
     etapa = 'chamada_groq'
-    const answer = await callGroq(config.functions.atendenteVirtual, [
+    const answerRaw = await callGroq(config.functions.atendenteVirtual, [
       { role: 'system', content: `Contexto: ${JSON.stringify({ company: config.businessContext, inventory })}` },
       ...history.map((item: { role: 'user' | 'assistant'; content: string }) => ({ role: item.role, content: item.content })),
       { role: 'user', content: input.message },
     ], process.env.GROQ_MODEL_ATENDENTE)
+    const handoff = answerRaw.includes('[ENCAMINHAR_EQUIPE]')
+    const answer = answerRaw.replace('[ENCAMINHAR_EQUIPE]', '').trim()
     etapa = 'gravar_mensagem'
     const messages = adminDb().collection('chats').doc(input.chatId).collection('messages')
     await messages.add({ text: answer, senderId: 'groq', senderRole: 'assistant', author: 'ia-atendente', createdAt: FieldValue.serverTimestamp() })
-    await adminDb().collection('chats').doc(input.chatId).set({ aiMode: 'atendente', lastMessageAt: FieldValue.serverTimestamp() }, { merge: true })
+    await chatRef.set({
+      aiMode: 'atendente',
+      lastMessageAt: FieldValue.serverTimestamp(),
+      ...(handoff ? { handoff: true, handoffAt: FieldValue.serverTimestamp() } : {}),
+    }, { merge: true })
     etapa = 'analise'
     await analyzeChatIfDue(input.chatId).catch(() => undefined)
-    return sendJson(200, { ok: true, data: { answer } }, headers)
+    return sendJson(200, { ok: true, data: { answer, handoff } }, headers)
   } catch (reason) {
     logServerFailure(etapa, reason)
     const diagnostic = errorDetails(reason)

@@ -1,5 +1,16 @@
 # Modelos iniciais do Firestore
 
+## `categorias/{categoriaId}`
+
+```ts
+{
+  name: string,
+  slug: string,
+  ordem: number,
+  active: boolean
+}
+```
+
 Todos os horários são `Timestamp` do Firestore e devem ser gravados com `serverTimestamp()`. Os identificadores abaixo são os IDs dos documentos, não campos obrigatórios.
 
 ## `veiculos/{id}`
@@ -76,6 +87,10 @@ Uma imagem por documento; cada veículo aceita até 12 fotos. As fotos são redu
   aiLabel?: "Só curioso" | "Possível cliente" | "Pronto para fechar" | "Precisa de retorno",
   aiSummary?: string,
   aiAlert?: boolean,
+  handoff?: boolean,
+  handoffAt?: Timestamp,
+  clientDeletedAt?: Timestamp,
+  aiMode?: "atendente" | "consultor",
   aiAnalysis?: {
     label: string,
     summary: string,

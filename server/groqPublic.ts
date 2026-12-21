@@ -57,7 +57,8 @@ export function rateLimit(request: Request, uid: string) {
 
 export function validatePublicInput(body: Record<string, unknown>) {
   try {
-    if (typeof body.chatId !== 'string' || !body.chatId.trim()) throw new TeamAccessError('Conversa inválida.', 400)
+    if (typeof body.chatId !== 'string' && body.chatId !== undefined) throw new TeamAccessError('Conversa inválida.', 400)
+    if (body.chatId !== undefined && !String(body.chatId).trim()) throw new TeamAccessError('Conversa inválida.', 400)
     if (typeof body.message !== 'string' || !body.message.trim() || body.message.length > 500) {
       throw new TeamAccessError('Mensagem inválida.', 400)
     }
@@ -71,7 +72,7 @@ export function validatePublicInput(body: Record<string, unknown>) {
         }
       }
     }
-    return { chatId: body.chatId.trim(), message: body.message.trim() }
+    return { chatId: typeof body.chatId === 'string' ? body.chatId.trim() : '', message: body.message.trim() }
   } catch (reason) {
     logServerFailure('entrada', reason)
     throw reason

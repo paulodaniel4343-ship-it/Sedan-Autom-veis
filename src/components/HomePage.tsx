@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { collection, onSnapshot, query, where } from 'firebase/firestore'
-import { ArrowRight, CarFront, Check, ChevronDown, MessageCircle, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react'
-import { db, firebaseConfigured } from '../firebase'
+import { signInAnonymously } from 'firebase/auth'
+import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore'
+import { ArrowRight, CarFront, Check, ChevronDown, MessageCircle, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import { auth, db, firebaseConfigured } from '../firebase'
 import { mensagemErroFirebase } from '../lib/firebaseErrors'
-import type { Vehicle, VehicleCategory } from '../types'
+import type { Vehicle, VehicleCategory, VehicleCategoryRecord } from '../types'
 import { ErrorMessage, FirebaseSetupNotice, LoadingState } from './StatusMessage'
+import { heroSlides } from '../data/heroSlides'
 
-const categories: Array<'Todos' | VehicleCategory> = ['Todos', 'SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
+const fallbackCategories: Array<'Todos' | VehicleCategory> = ['Todos', 'SUV', 'Sedan', 'Hatch', 'Picape', 'Náutica']
 const whatsappNumber = import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined
 
 function vehicleName(vehicle: Vehicle) {
@@ -69,6 +71,58 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
   const [search, setSearch] = useState('')
   const [activeCategory, setActiveCategory] = useState<string>('Todos')
   const [sort, setSort] = useState('recentes')
+  const [consultorOpen, setConsultorOpen] = useState(false)
+  const [consultorQuestion, setConsultorQuestion] = useState('')
+  const [consultorAnswer, setConsultorAnswer] = useState('')
+  const [consultorVehicles, setConsultorVehicles] = useState<Array<{ id: string; marca?: string; modelo?: string; ano?: string }>>([])
+  const [consultorLoading, setConsultorLoading] = useState(false)
+  const [categories, setCategories] = useState<VehicleCategoryRecord[]>([])
+  const [heroIndex, setHeroIndex] = useState(0)
+  const [heroPaused, setHeroPaused] = useState(false)
+
+  useEffect(() => {
+    if (heroPaused || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const timer = window.setInterval(() => setHeroIndex((current) => (current + 1) % heroSlides.length), 5000)
+    return () => window.clearInterval(timer)
+  }, [heroPaused])
+
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) entry.target.classList.add('in-view')
+      })
+    }, { threshold: 0.14 })
+    document.querySelectorAll('.reveal-section').forEach((section) => observer.observe(section))
+    return () => observer.disconnect()
+  }, [])
+
+  async function askConsultor(question = consultorQuestion) {
+    if (!auth || !question.trim()) return
+    setConsultorLoading(true)
+    setConsultorAnswer('')
+    setConsultorVehicles([])
+    try {
+      const activeUser = auth.currentUser ?? (await signInAnonymously(auth)).user
+      const token = await activeUser.getIdToken()
+      const apiBase = ((import.meta.env.VITE_TEAM_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+      const response = await fetch(`${apiBase}/api/groq/consultor`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: question.trim(), history: [] }),
+      })
+      const payload = await response.json() as { ok?: boolean; data?: { answer?: string; recommendations?: Array<{ id: string; marca?: string; modelo?: string; ano?: string }> }; error?: string }
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível consultar agora.')
+      setConsultorAnswer(payload.data?.answer || '')
+      setConsultorVehicles(payload.data?.recommendations || [])
+    } catch (reason) {
+      setConsultorAnswer(reason instanceof Error ? reason.message : 'Não foi possível consultar agora.')
+    } finally {
+      setConsultorLoading(false)
+    }
+  }
+
+  const naturalSearch = /(^|\s)(quero|procuro|preciso|busco|gostaria|família|orcamento|orçamento|cambio|câmbio|combustível)/i.test(search)
 
   useEffect(() => {
     if (!db) return
@@ -86,6 +140,17 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
       setLoading(false)
     })
   }, [])
+
+  useEffect(() => {
+    if (!db) return
+    return onSnapshot(query(collection(db, 'categorias'), orderBy('ordem', 'asc')), (snapshot) => {
+      setCategories(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as VehicleCategoryRecord)).filter((item) => item.active))
+    })
+  }, [])
+
+  const visibleCategories: Array<'Todos' | VehicleCategory> = categories.length
+    ? ['Todos', ...categories.map((category) => category.name)]
+    : fallbackCategories
 
   const filteredVehicles = useMemo(() => {
     const term = search.trim().toLocaleLowerCase('pt-BR')
@@ -127,29 +192,19 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           </button>
           <div className="hero-proof"><ShieldCheck size={18} /><span>Veículos selecionados e revisados</span><span className="proof-divider">·</span><span>Atendimento próximo</span></div>
         </div>
-        <div className="hero-art" aria-hidden="true">
-          <div className="hero-glow" />
-          <div className="hero-road" />
-          <div className="hero-car">
-            <svg viewBox="0 0 640 280" role="presentation" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <defs><linearGradient id="car-paint" x1="120" y1="100" x2="500" y2="230" gradientUnits="userSpaceOnUse"><stop stopColor="#d5dce5" /><stop offset="1" stopColor="#8e9db0" /></linearGradient></defs>
-              <path d="m88 181 29-46c8-13 18-21 34-25l99-25c27-7 47-3 67 14l57 48 105 7c26 2 45 14 57 37l14 27c5 10 0 19-12 21l-33 3h-27a48 48 0 0 0-95 0H229a48 48 0 0 0-95 0h-26c-14 0-22-9-21-22l1-20c0-7 0-13 0-19Z" fill="url(#car-paint)" stroke="#344c69" strokeWidth="8" strokeLinejoin="round" />
-              <path d="m165 122 82-21c19-5 32-2 47 10l42 35H145l15-24c2-3 3-4 5-5Z" fill="#dfe6ee" stroke="#516985" strokeWidth="6" strokeLinejoin="round" />
-              <path d="m356 146-48-38c-12-10-22-12-38-9l-13 2-17 45h116Z" fill="#aebbc9" stroke="#516985" strokeWidth="6" strokeLinejoin="round" />
-              <path d="M126 174h44m303-12 20 2" stroke="#526982" strokeWidth="6" strokeLinecap="round" />
-              <circle cx="181" cy="215" r="36" fill="#24354e" stroke="#172943" strokeWidth="7" />
-              <circle cx="181" cy="215" r="18" fill="#c6ced8" stroke="#718198" strokeWidth="6" />
-              <circle cx="446" cy="215" r="36" fill="#24354e" stroke="#172943" strokeWidth="7" />
-              <circle cx="446" cy="215" r="18" fill="#c6ced8" stroke="#718198" strokeWidth="6" />
-            </svg>
+        <div className="hero-art hero-carousel" onMouseEnter={() => setHeroPaused(true)} onMouseLeave={() => setHeroPaused(false)}>
+          <div className="hero-carousel-track">
+            {heroSlides.map((slide, index) => <img key={slide.src} className={index === heroIndex ? 'active' : ''} src={slide.src} alt={slide.alt} />)}
           </div>
+          <button className="hero-carousel-arrow previous" type="button" aria-label="Foto anterior" onClick={() => setHeroIndex((heroIndex - 1 + heroSlides.length) % heroSlides.length)}>‹</button>
+          <button className="hero-carousel-arrow next" type="button" aria-label="Próxima foto" onClick={() => setHeroIndex((heroIndex + 1) % heroSlides.length)}>›</button>
+          <div className="hero-carousel-dots">{heroSlides.map((slide, index) => <button key={slide.src} type="button" className={index === heroIndex ? 'active' : ''} aria-label={`Mostrar foto ${index + 1}`} onClick={() => setHeroIndex(index)} />)}</div>
           <div className="hero-note"><span className="note-check"><Check size={16} /></span><span><b>Boas escolhas.</b><small>Boas histórias pela frente.</small></span></div>
-          <span className="hero-orbit orbit-one" /><span className="hero-orbit orbit-two" />
         </div>
         <div className="hero-index"><span>01</span> / 03</div>
       </section>
 
-      <section className="stock-section" id="estoque">
+      <section className="stock-section reveal-section" id="estoque">
         <div className="section-heading">
           <div>
             <span className="section-kicker">ESCOLHA COM CALMA</span>
@@ -164,6 +219,7 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           <form className="vehicle-search" onSubmit={(event) => event.preventDefault()}>
             <Search size={19} />
             <input aria-label="Buscar veículo" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Busque por marca ou modelo" />
+            {naturalSearch && <button type="button" className="consultor-search-offer" onClick={() => { setConsultorOpen(true); setConsultorQuestion(search); void askConsultor(search) }}>Perguntar ao consultor</button>}
             <button type="submit" aria-label="Buscar"><ArrowRight size={18} /></button>
           </form>
           <label className="sort-select"><SlidersHorizontal size={17} /><span>Ordenar:</span>
@@ -173,7 +229,7 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           </label>
         </div>
         <div className="category-filter" role="group" aria-label="Filtrar por categoria">
-          {categories.map((category) => <button key={category} className={activeCategory === category ? 'category-filter-button selected' : 'category-filter-button'} type="button" onClick={() => setActiveCategory(category)}>{category}</button>)}
+          {visibleCategories.map((category) => <button key={category} className={activeCategory === category ? 'category-filter-button selected' : 'category-filter-button'} type="button" onClick={() => setActiveCategory(category)}>{category}</button>)}
         </div>
         <div className="inventory-count"><span><strong>{filteredVehicles.length}</strong> {filteredVehicles.length === 1 ? 'veículo disponível' : 'veículos disponíveis'}</span><span>Atualizado em tempo real</span></div>
         {error && <ErrorMessage message={error} />}
@@ -182,11 +238,23 @@ export default function HomePage({ onNavigate }: { onNavigate: (path: string) =>
           : <div className="empty-stock"><div className="empty-icon"><CarFront size={28} /></div><h3>{vehicles.length === 0 ? 'Novidades chegando em breve' : 'Nenhum veículo encontrado'}</h3><p>{vehicles.length === 0 ? 'Estamos preparando uma seleção especial para você. Volte em breve ou fale com nosso time.' : 'Tente outra busca ou escolha uma categoria diferente.'}</p>{vehicles.length === 0 && <button className="secondary-button" type="button" onClick={() => onNavigate('/chat')}>Falar com um consultor <ArrowRight size={16} /></button>}</div>}
       </section>
 
-      <section className="trust-section" id="sobre">
+      <section className="trust-section reveal-section" id="sobre">
         <div><span className="trust-icon"><ShieldCheck size={21} /></span><span><strong>Procedência garantida</strong><small>Transparência em cada detalhe.</small></span></div>
         <div><span className="trust-icon"><MessageCircle size={21} /></span><span><strong>Atendimento de verdade</strong><small>Gente que entende o que importa.</small></span></div>
         <div><span className="trust-icon"><CarFront size={21} /></span><span><strong>Escolha sem pressa</strong><small>Seu próximo carro, do seu jeito.</small></span></div>
       </section>
+      <button className="consultor-fab" type="button" onClick={() => setConsultorOpen(true)} aria-label="Abrir consultor de necessidades"><Sparkles size={21} /><span>Consultor</span></button>
+      {consultorOpen && (
+        <section className="consultor-panel" aria-label="Consultor de necessidades">
+          <header><strong>Consultor de necessidades</strong><button type="button" onClick={() => setConsultorOpen(false)} aria-label="Fechar"><X size={18} /></button></header>
+          <textarea value={consultorQuestion} onChange={(event) => setConsultorQuestion(event.target.value)} placeholder="Ex.: preciso de um SUV para família, até R$ 120 mil" />
+          <button type="button" disabled={consultorLoading || !consultorQuestion.trim()} onClick={() => void askConsultor()}>{consultorLoading ? 'Consultando...' : 'Consultar'}</button>
+          {consultorAnswer && <p className="consultor-answer">{consultorAnswer}</p>}
+          {consultorVehicles.length > 0 && <div className="consultor-recommendations">{consultorVehicles.map((vehicle) => (
+            <button type="button" key={vehicle.id} onClick={() => onNavigate(`/veiculo/${encodeURIComponent(vehicle.id)}`)}>{vehicle.marca} {vehicle.modelo} {vehicle.ano}</button>
+          ))}</div>}
+        </section>
+      )}
     </main>
   )
 }

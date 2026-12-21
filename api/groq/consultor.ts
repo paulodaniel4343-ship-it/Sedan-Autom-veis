@@ -16,10 +16,16 @@ async function handler(request: Request) {
     const body = await requestBody(request)
     const input = validatePublicInput(body)
     etapa = 'dono_do_chat'
-    await assertChatOwner(input.chatId, identity.uid)
+    if (typeof body.chatId === 'string' && body.chatId.trim()) await assertChatOwner(input.chatId, identity.uid)
+    if (input.chatId) {
+      const chat = await adminDb().collection('chats').doc(input.chatId).get()
+      if (chat.data()?.handoff === true) {
+        return sendJson(200, { ok: true, data: { handoff: true, answer: 'Nossa equipe já foi avisada e vai continuar por aqui.' } }, headers)
+      }
+    }
     etapa = 'rate_limit'
     rateLimit(request, identity.uid)
-    if (await recentHumanResponse(input.chatId)) {
+    if (input.chatId && await recentHumanResponse(input.chatId)) {
       return sendJson(200, { ok: true, data: { paused: true, answer: 'Um atendente humano assumiu a conversa.' } }, headers)
     }
     etapa = 'config_groq'
@@ -38,13 +44,19 @@ async function handler(request: Request) {
       { role: 'user', content: input.message },
     ], process.env.GROQ_MODEL_CONSULTOR)
     etapa = 'gravar_mensagem'
-    await adminDb().collection('chats').doc(input.chatId).collection('messages').add({
-      text: answer, senderId: 'groq', senderRole: 'assistant', author: 'ia-consultor', createdAt: FieldValue.serverTimestamp(),
-    })
-    await adminDb().collection('chats').doc(input.chatId).set({ aiMode: 'consultor', lastMessageAt: FieldValue.serverTimestamp() }, { merge: true })
-    etapa = 'analise'
-    await analyzeChatIfDue(input.chatId).catch(() => undefined)
-    return sendJson(200, { ok: true, data: { answer } }, headers)
+    if (input.chatId) {
+      await adminDb().collection('chats').doc(input.chatId).collection('messages').add({
+        text: answer, senderId: 'groq', senderRole: 'assistant', author: 'ia-consultor', createdAt: FieldValue.serverTimestamp(),
+      })
+      await adminDb().collection('chats').doc(input.chatId).set({ aiMode: 'consultor', lastMessageAt: FieldValue.serverTimestamp() }, { merge: true })
+      etapa = 'analise'
+      await analyzeChatIfDue(input.chatId).catch(() => undefined)
+    }
+    const recommendations = inventory.filter((vehicle) =>
+      answer.toLocaleLowerCase('pt-BR').includes(String(vehicle.id).toLocaleLowerCase('pt-BR'))
+      || answer.toLocaleLowerCase('pt-BR').includes(String(vehicle.modelo).toLocaleLowerCase('pt-BR')),
+    ).slice(0, 5)
+    return sendJson(200, { ok: true, data: { answer, recommendations } }, headers)
   } catch (reason) {
     logServerFailure(etapa, reason)
     const diagnostic = errorDetails(reason)
