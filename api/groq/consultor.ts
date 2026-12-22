@@ -1,8 +1,80 @@
 import { FieldValue } from 'firebase-admin/firestore'
 import { adminDb, requestBody, requirePost, sendJson, TeamAccessError } from '../../server/teamAccess.js'
-import { callGroq, errorDetails, groqConfig, logServerFailure } from '../../server/groq.js'
+import { callGroq, errorDetails, GroqDiagnosticError, groqConfig, logServerFailure } from '../../server/groq.js'
 import { assertChatOwner, publicHeaders, publicIdentity, rateLimit, validatePublicInput } from '../../server/groqPublic.js'
 import { analyzeChatIfDue, recentHumanResponse } from '../../server/chatAi.js'
+
+function extractJsonObject(text: string) {
+  const start = text.indexOf('{')
+  if (start < 0) return null
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') inString = true
+    if (char === '{') depth += 1
+    if (char === '}') {
+      depth -= 1
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, index + 1)) as unknown } catch { return null }
+      }
+    }
+  }
+  return null
+}
+
+function fallbackInventory(text: string, inventory: Array<{ id: string; marca: unknown; modelo: unknown; versao: unknown; ano: unknown; preco: unknown; km: unknown; cambio: unknown; combustivel: unknown; categoria: unknown; miniatura: unknown }>) {
+  const normalized = text.toLocaleLowerCase('pt-BR')
+  const budgetMatch = normalized.match(/(?:até|max(?:imo)?|orçamento(?: de)?|r\$?\s*)\s*(\d+(?:[.,]\d+)?)\s*(mil|milhões?|k)?/i)
+  let budget = budgetMatch ? Number(budgetMatch[1].replace(',', '.')) : null
+  if (budget !== null && /mil/i.test(budgetMatch?.[2] ?? '')) budget *= 1000
+  if (budget !== null && budget < 1000 && /k/i.test(budgetMatch?.[2] ?? '')) budget *= 1000
+  return inventory.filter((vehicle) => {
+    if (budget !== null && typeof vehicle.preco === 'number' && vehicle.preco > budget) return false
+    if (/(automátic|automatic)/i.test(normalized) && !/automátic|automatic/i.test(String(vehicle.cambio))) return false
+    if (/(manual)/i.test(normalized) && !/manual/i.test(String(vehicle.cambio))) return false
+    if (/flex/i.test(normalized) && !/flex/i.test(String(vehicle.combustivel))) return false
+    const category = String(vehicle.categoria).toLocaleLowerCase('pt-BR')
+    const mentionedCategory = ['suv', 'sedan', 'hatch', 'picape', 'náutica'].find((item) => normalized.includes(item))
+    return !mentionedCategory || category.includes(mentionedCategory)
+  }).slice(0, 3)
+}
+
+function recommendationsFromParsed(parsed: unknown, inventory: Array<{ id: string; marca: unknown; modelo: unknown; versao: unknown; ano: unknown; preco: unknown; km: unknown; cambio: unknown; combustivel: unknown; categoria: unknown; miniatura: unknown }>) {
+  if (!parsed || typeof parsed !== 'object') return null
+  const object = parsed as { resumo?: unknown; recomendacoes?: unknown }
+  if (typeof object.resumo !== 'string' || !Array.isArray(object.recomendacoes)) return null
+  const validIds = new Set(inventory.map((vehicle) => vehicle.id))
+  const recommendations = object.recomendacoes
+    .filter((item): item is { veiculoId: string; motivo: string } => Boolean(item && typeof item === 'object'
+      && typeof (item as { veiculoId?: unknown }).veiculoId === 'string'
+      && typeof (item as { motivo?: unknown }).motivo === 'string'))
+    .filter((item, index, items) => items.findIndex((candidate) => candidate.veiculoId === item.veiculoId) === index)
+    .filter((item) => validIds.has(item.veiculoId))
+    .slice(0, 3)
+  return { resumo: object.resumo.replace(/\*\*/g, '').trim(), recommendations }
+}
+
+function enrichedRecommendations(items: Array<{ veiculoId: string; motivo: string }>, inventory: Array<{ id: string; marca: unknown; modelo: unknown; versao: unknown; ano: unknown; preco: unknown; km: unknown; cambio: unknown; combustivel: unknown; categoria: unknown; miniatura: unknown }>) {
+  return items.map((item) => {
+    const vehicle = inventory.find((candidate) => candidate.id === item.veiculoId)!
+    return {
+      veiculoId: vehicle.id,
+      nome: [vehicle.marca, vehicle.modelo, vehicle.versao, vehicle.ano].filter(Boolean).join(' '),
+      preco: vehicle.preco,
+      km: vehicle.km,
+      miniatura: typeof vehicle.miniatura === 'string' ? vehicle.miniatura : '',
+      motivo: item.motivo.replace(/\*\*/g, '').trim(),
+    }
+  })
+}
 
 async function handler(request: Request) {
   let headers = new Headers()
@@ -44,44 +116,45 @@ async function handler(request: Request) {
         km: data.mileage,
         cambio: data.transmission,
         combustivel: data.fuel,
+        categoria: data.category,
         miniatura: data.capaThumb,
       }
     })
     const history = Array.isArray(body.history) ? body.history.slice(-8) : []
     etapa = 'chamada_groq'
-    const answer = await callGroq(config.functions.consultorNecessidades, [
-      { role: 'system', content: `Estoque disponível: ${JSON.stringify(inventory)}` },
+    const groqMessages = [
+      { role: 'system' as const, content: `Estoque disponível: ${JSON.stringify(inventory)}` },
       ...history.map((item: { role: 'user' | 'assistant'; content: string }) => ({ role: item.role, content: item.content })),
-      { role: 'user', content: input.message },
-    ], process.env.GROQ_MODEL_CONSULTOR)
-    etapa = 'gravar_mensagem'
-    let parsed: { resumo?: unknown; recomendacoes?: unknown }
+      { role: 'user' as const, content: input.message },
+    ]
+    let parsedResult: { resumo: string; recommendations: Array<{ veiculoId: string; motivo: string }> } | null = null
     try {
-      parsed = JSON.parse(answer.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()) as typeof parsed
-    } catch {
-      parsed = {}
+      const answer = await callGroq(config.functions.consultorNecessidades, groqMessages, process.env.GROQ_MODEL_CONSULTOR)
+      parsedResult = (() => {
+        const parsed = extractJsonObject(answer)
+        const validated = recommendationsFromParsed(parsed, inventory)
+        return validated ? { resumo: validated.resumo, recommendations: validated.recommendations } : null
+      })()
+      if (!parsedResult) {
+        const simpleAnswer = await callGroq(config.functions.consultorNecessidades, [
+          { role: 'system', content: 'Retorne somente JSON com resumo e recomendacoes. recomendacoes deve conter veiculoId e motivo. Use apenas ids deste estoque: ' + JSON.stringify(inventory.map(({ id, marca, modelo, versao, ano }) => ({ id, marca, modelo, versao, ano }))) },
+          { role: 'user', content: input.message },
+        ], process.env.GROQ_MODEL_CONSULTOR)
+        const validated = recommendationsFromParsed(extractJsonObject(simpleAnswer), inventory)
+        if (validated) parsedResult = { resumo: validated.resumo, recommendations: validated.recommendations }
+      }
+    } catch (reason) {
+      console.error('[groq-consultor]', { etapa, codigo: reason instanceof GroqDiagnosticError ? reason.codigo : 'groq_falha' })
     }
-    const validIds = new Set(inventory.map((vehicle) => vehicle.id))
-    const recommendations = Array.isArray(parsed.recomendacoes)
-      ? parsed.recomendacoes
-        .filter((item): item is { veiculoId: string; motivo: unknown } => Boolean(item && typeof item === 'object' && typeof (item as { veiculoId?: unknown }).veiculoId === 'string'))
-        .filter((item, index, items) => items.findIndex((candidate) => candidate.veiculoId === item.veiculoId) === index)
-        .filter((item) => validIds.has(item.veiculoId))
-        .slice(0, 3)
-        .map((item) => {
-          const vehicle = inventory.find((candidate) => candidate.id === item.veiculoId)!
-          const name = [vehicle.marca, vehicle.modelo, vehicle.versao, vehicle.ano].filter(Boolean).join(' ')
-          return {
-            veiculoId: vehicle.id,
-            nome: name,
-            preco: vehicle.preco,
-            km: vehicle.km,
-            miniatura: typeof vehicle.miniatura === 'string' ? vehicle.miniatura : '',
-            motivo: typeof item.motivo === 'string' ? item.motivo.replace(/\*\*/g, '').trim() : '',
-          }
-        })
-      : []
-    const resumo = typeof parsed.resumo === 'string' ? parsed.resumo.replace(/\*\*/g, '').trim() : 'Confira estas opções disponíveis.'
+    if (!parsedResult) {
+      const fallback = fallbackInventory(input.message, inventory)
+      parsedResult = fallback.length
+        ? { resumo: 'Encontrei opções próximas no estoque disponível.', recommendations: fallback.map((vehicle) => ({ veiculoId: vehicle.id, motivo: 'Opção disponível que atende aos critérios informados.' })) }
+        : { resumo: 'Não encontramos uma opção disponível com esses critérios. Conte outros requisitos ou fale com a equipe.', recommendations: [] }
+    }
+    etapa = 'gravar_mensagem'
+    const recommendations = enrichedRecommendations(parsedResult.recommendations, inventory)
+    const resumo = parsedResult.resumo
     if (input.chatId) {
       await adminDb().collection('chats').doc(input.chatId).collection('messages').add({
         text: JSON.stringify({ resumo, recomendacoes: recommendations.map(({ veiculoId, motivo }) => ({ veiculoId, motivo })) }), senderId: 'groq', senderRole: 'assistant', author: 'ia-consultor', createdAt: FieldValue.serverTimestamp(),

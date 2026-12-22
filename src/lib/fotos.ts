@@ -104,6 +104,16 @@ async function gerarThumb(data: string) {
   } catch (error) {
     throw new Error('Não foi possível gerar a miniatura. Verifique o conteúdo da foto armazenada.', { cause: error })
   }
+
+}
+
+async function dimensoesImagem(data: string) {
+  const response = await fetch(data)
+  const blob = await response.blob()
+  const bitmap = await createImageBitmap(blob)
+  const dimensions = { width: bitmap.width, height: bitmap.height }
+  bitmap.close()
+  return dimensions
 }
 
 export async function adicionarFoto(veiculoId: string, file: File) {
@@ -173,16 +183,21 @@ export async function definirCapa(veiculoId: string, fotoId: string) {
     if (!selecionada) throw new Error('A foto selecionada não foi encontrada.')
 
     const thumb = await gerarThumb(selecionada.data)
+    const dimensions = selecionada.width && selecionada.height
+      ? { width: selecionada.width, height: selecionada.height }
+      : await dimensoesImagem(selecionada.data)
     const batch = writeBatch(database)
     for (const foto of fotos) {
+      const fotoDimensions = foto.width && foto.height ? null : await dimensoesImagem(foto.data)
       batch.update(doc(database, 'veiculos', veiculoId, 'fotos', foto.id), {
         capa: foto.id === fotoId,
+        ...(fotoDimensions ? fotoDimensions : {}),
       })
     }
     batch.update(doc(database, 'veiculos', veiculoId), {
       capaThumb: thumb,
-      capaThumbWidth: selecionada.width,
-      capaThumbHeight: selecionada.height,
+      capaThumbWidth: dimensions.width,
+      capaThumbHeight: dimensions.height,
       updatedAt: serverTimestamp(),
     })
     await batch.commit()

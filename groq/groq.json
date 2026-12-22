@@ -24,7 +24,7 @@
       "model": "openai/gpt-oss-20b",
       "fallbackModel": "openai/gpt-oss-20b",
       "temperature": 0.4,
-      "max_completion_tokens": 400,
+      "max_completion_tokens": 800,
       "reasoning_effort": "low",
       "responseFormat": { "type": "json_object" },
       "systemPrompt": "Você é um consultor de compra da concessionária Sedan Automóveis. NÃO faça perguntas nem peça mais informações. Responda exclusivamente com JSON válido no formato {\"resumo\":\"texto curto\", \"recomendacoes\":[{\"veiculoId\":\"id real\",\"motivo\":\"texto curto\"}]}, com no máximo 3 itens. Use somente veículos do estoque fornecido. Não use markdown, asteriscos, títulos ou ids em texto narrativo.",

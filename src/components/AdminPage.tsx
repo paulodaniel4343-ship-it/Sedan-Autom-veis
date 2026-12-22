@@ -349,6 +349,57 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
     }
   }
 
+  async function migratePhotoDimensions() {
+    if (role !== 'owner' || !db) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      let updated = 0
+      for (const vehicle of vehicles) {
+        const photos = await listarFotos(vehicle.id)
+        if (!photos.length) continue
+        const batch = writeBatch(db)
+        let cover = photos.find((photo) => photo.capa) ?? photos[0]
+        for (const photo of photos) {
+          if (!photo.width || !photo.height) {
+            const bitmap = await createImageBitmap(await (await fetch(photo.data)).blob())
+            batch.update(doc(db, 'veiculos', vehicle.id, 'fotos', photo.id), { width: bitmap.width, height: bitmap.height })
+            bitmap.close()
+            updated += 1
+          }
+        }
+        const coverResponse = await fetch(cover.data)
+        const coverBitmap = await createImageBitmap(await coverResponse.blob())
+        const coverWidth = coverBitmap.width
+        const coverHeight = coverBitmap.height
+        const scale = Math.min(1, 600 / Math.max(coverBitmap.width, coverBitmap.height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(coverBitmap.width * scale))
+        canvas.height = Math.max(1, Math.round(coverBitmap.height * scale))
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('Não foi possível preparar a capa.')
+        context.drawImage(coverBitmap, 0, 0, canvas.width, canvas.height)
+        const capaThumb = canvas.toDataURL('image/webp', 0.6)
+        if (capaThumb.length > 80_000) throw new Error('A capa gerada excede o limite de 80.000 caracteres.')
+        coverBitmap.close()
+        batch.update(doc(db, 'veiculos', vehicle.id), {
+          capaThumb,
+          capaThumbWidth: coverWidth,
+          capaThumbHeight: coverHeight,
+          updatedAt: serverTimestamp(),
+        })
+        await batch.commit()
+      }
+      setNotice(`Migração concluída. ${updated} fotos receberam dimensões; capas regeneradas.`)
+    } catch (reason) {
+      const code = reason && typeof reason === 'object' && 'code' in reason ? String((reason as { code?: unknown }).code) : ''
+      setError(`${reason instanceof Error ? reason.message : 'Não foi possível migrar as fotos.'}${code ? ` [${code}]` : ''}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   function applyAiSuggestions(emptyOnly: boolean) {
     if (!editor || !aiSuggestions) return
     const text = (key: string) => typeof aiSuggestions[key] === 'string' ? String(aiSuggestions[key]) : ''
@@ -595,7 +646,8 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
       setEditor(null)
       setNotice('Veículo salvo com sucesso.')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível salvar o veículo.')
+      const code = reason && typeof reason === 'object' && 'code' in reason ? String((reason as { code?: unknown }).code) : ''
+      setError(`${reason instanceof Error ? reason.message : 'Não foi possível salvar o veículo.'}${code ? ` [${code}]` : ''}`)
     } finally {
       setSaving(false)
     }
@@ -753,7 +805,10 @@ export default function AdminPage({ onNavigate, role }: { onNavigate: (path: str
       <section className="admin-content">
         <div className="admin-heading">
           <div><span className="section-kicker">GESTÃO DA CONCESSIONÁRIA</span><h1>Tudo sob <span>controle.</span></h1><p>Gerencie o estoque, os contatos e os atendimentos em um só lugar.</p></div>
-          {canManage && tab === 'vehicles' && <button className="primary-button" type="button" onClick={() => void openEditor()}><Plus size={17} /> Novo veículo</button>}
+          {canManage && tab === 'vehicles' && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {role === 'owner' && <button className="secondary-button" type="button" disabled={saving} onClick={() => void migratePhotoDimensions()}>Migrar fotos</button>}
+            <button className="primary-button" type="button" onClick={() => void openEditor()}><Plus size={17} /> Novo veículo</button>
+          </div>}
         </div>
 
         <div className="admin-stats">

@@ -43,14 +43,16 @@ service cloud.firestore {
 
         function fotoValida() {
           return request.resource.data.keys().hasOnly([
-            'data', 'ordem', 'capa', 'criadoEm'
+            'data', 'ordem', 'capa', 'criadoEm', 'width', 'height'
           ])
           && request.resource.data.data is string
           && request.resource.data.data.size() < 950000
           && request.resource.data.ordem is int
           && request.resource.data.ordem >= 0
           && request.resource.data.capa is bool
-          && request.resource.data.criadoEm is timestamp;
+          && request.resource.data.criadoEm is timestamp
+          && (!('width' in request.resource.data) || request.resource.data.width is int)
+          && (!('height' in request.resource.data) || request.resource.data.height is int);
         }
 
         allow get, list: if canManage() || veiculoPublicado();
@@ -68,7 +70,7 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
           'name', 'phone', 'ownerUid', 'source', 'score', 'status',
-          'lastMessage', 'lastMessageAt', 'createdAt'
+          'lastMessage', 'lastMessageAt', 'createdAt', 'veiculoId', 'veiculoNome'
         ])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.name is string
@@ -107,7 +109,8 @@ service cloud.firestore {
     match /chats/{chatId} {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
-          'leadId', 'ownerUid', 'status', 'aiMode', 'createdAt', 'lastMessageAt'
+          'leadId', 'ownerUid', 'status', 'aiMode', 'createdAt', 'lastMessageAt',
+          'veiculoId', 'veiculoNome'
         ])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.status == 'open'

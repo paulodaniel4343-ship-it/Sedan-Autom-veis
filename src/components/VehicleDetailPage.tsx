@@ -124,7 +124,10 @@ export default function VehicleDetailPage({
         <div className="detail-gallery">
           <div className="detail-main-photo">
             {activePhoto
-              ? <img src={activePhoto.data} alt={`${name} - foto do veículo`} />
+              ? <>
+                <img className="detail-photo-blur" src={activePhoto.data} alt="" aria-hidden="true" />
+                <img className="detail-photo-main" src={activePhoto.data} alt={`${name} - foto do veículo`} />
+              </>
               : <div className="vehicle-image-empty"><CarFront size={54} strokeWidth={1.3} /><span>Fotos em breve</span></div>}
             {gallery.length > 1 && (
               <>
